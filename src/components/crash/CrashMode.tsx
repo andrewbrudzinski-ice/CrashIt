@@ -481,7 +481,9 @@ export function CrashMode() {
             // Heavy vehicles get shoved but barely lofted — keeps the big box trucks
             // grounded and tumbling in place instead of rocketing up into the camera.
             const heavy = heavyHandles.has(rb.handle);
-            const up = (heavy ? 1.3 : 4.2) * cbPower;
+            // Loft scales gently with the upgrade (so a maxed blast spreads wider
+            // instead of rocketing cars into orbit); radius + horizontal push scale fully.
+            const up = (heavy ? 1.3 : 4.2) * (1 + (cbPower - 1) * 0.4);
             const spin = heavy ? 0.5 : 1.2;
             rb.applyImpulse({ x: (dx / (d || 1)) * f * m * push, y: f * m * up, z: (dz / (d || 1)) * f * m * push }, true);
             rb.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * spin, y: (Math.random() - 0.5) * m * spin, z: (Math.random() - 0.5) * m * spin }, true);
