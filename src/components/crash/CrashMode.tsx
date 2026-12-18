@@ -30,8 +30,8 @@ const TRAFFIC_MODELS = ['aria', 'metro', 'vortex', 'interceptor', 'titan', 'tran
 // Heavy jackpot vehicles — full-size, massive, worth a fortune to wreck. Spawned
 // explicitly (not in the car rotation) as the big obstacles the pile smashes into.
 const HEAVY: Record<string, { len: number; hx: number; hy: number; hz: number; mass: number; value: number }> = {
-  hauler: { len: 11, hx: 5.5, hy: 1.55, hz: 1.25, mass: 3800, value: 9000 },
-  transit: { len: 5.6, hx: 2.8, hy: 1.0, hz: 1.0, mass: 2200, value: 2600 },
+  hauler: { len: 9, hx: 4.5, hy: 1.35, hz: 1.2, mass: 3400, value: 8000 },
+  transit: { len: 5.4, hx: 2.7, hy: 0.98, hz: 0.98, mass: 2100, value: 2400 },
 };
 const MEDALS = [
   { name: 'GOLD', min: 150000, color: '#ffce3a' },
@@ -148,9 +148,9 @@ export function CrashMode() {
       // Heavy jackpot targets: buses & a van, lying across the plow path (rot π/2
       // turns their long axis along z) so the player T-bones the broadside and the
       // whole pile slams into them. Each is worth a fortune to wreck.
-      spots.push({ x: 6, z: -3, vz: 0, model: 'hauler', rot: Math.PI / 2 });
-      spots.push({ x: 16, z: 3, vz: 0, model: 'hauler', rot: Math.PI / 2 });
-      spots.push({ x: 10, z: -6, vz: 0, model: 'transit', rot: Math.PI / 2 });
+      spots.push({ x: 11, z: -3, vz: 0, model: 'hauler', rot: Math.PI / 2 });
+      spots.push({ x: 19, z: 3, vz: 0, model: 'hauler', rot: Math.PI / 2 });
+      spots.push({ x: 15, z: -6, vz: 0, model: 'transit', rot: Math.PI / 2 });
 
       await Promise.all(spots.map(async (s, i) => {
         const heavy = s.model ? HEAVY[s.model] : undefined;
@@ -429,8 +429,8 @@ export function CrashMode() {
           centroid.set(pt.x, 1, pt.z); let n = 1;
           for (const t of traffic) { if (t.hit) { const p = t.body.translation(); centroid.x += p.x; centroid.z += p.z; n++; } }
           centroid.multiplyScalar(1 / n); centroid.y = 1.5;
-          const camZ = Math.max(-11, Math.min(11, centroid.z * 0.35 + 10));
-          const want = new THREE.Vector3(centroid.x - 24, 15.5, camZ);
+          const camZ = Math.max(-12, Math.min(12, centroid.z * 0.35 + 11));
+          const want = new THREE.Vector3(centroid.x - 29, 18, camZ);
           camera.position.lerp(want, Math.min(1, frameDt * 1.6));
           const look = centroid.clone();
           if (shake > 0.001) { look.x += (Math.random() - 0.5) * shake; look.y += (Math.random() - 0.5) * shake; shake *= Math.pow(0.02, frameDt); }
