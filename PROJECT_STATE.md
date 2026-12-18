@@ -17,6 +17,36 @@ real-time crash simulation (lazy-loaded chunk). No backend yet.
 
 ## Current status: END OF SESSION 19
 
+**Session 19 (cont.) — right-sized heavies, destructible props, dusk variant.**
+Three Crash Mode passes on top of the city intersection:
+- **Heavy traffic right-sized.** Buses/box-trucks were dominating the frame —
+  they spawned broadside across the plow path so the T-bone flipped them up into
+  the camera. Now the heavies are shrunk to van/bus length (hauler 4.8 m, transit
+  4.3 m), much heavier, parked **aligned along the road** so the player rear-ends
+  and shoves them forward (receding, flat) instead of flipping them, with high
+  angular damping and only a fraction of the crashbreaker vertical loft. They
+  read as believable buses in traffic now.
+- **Destructible street props** (`cityScene.ts` now returns a `Destructible[]`):
+  dynamic traffic cones, trash bins and fire **hydrants** at road level in the
+  impact corridor (x≈-9..0 / z≈0 — placed where the player actually piles up,
+  which is *behind* the far junction; player max-x is only ~-6.7). The pile
+  scatters them; hydrants topple and **burst into a water jet** (soft round
+  droplet-sprite gravity fountain that follows the knocked hydrant, triggered on
+  displacement / topple / impact-speed). CrashMode syncs their meshes each frame,
+  animates the jets in real time (through slow-mo and the tally), and restores
+  them on Crash Again.
+- **Dusk time-of-day variant** (rolled 50/50 each time Crash Mode opens): warm
+  sunset sky + fog, low orange key light, dimmed hemisphere fill and
+  `scene.environmentIntensity` dropped so emissives read; building facades gain an
+  **emissiveMap** (only lit windows glow) so windows light up warm against the
+  dark brick, storefronts glow, and street lamps brighten with a soft cast-down
+  halo. `facadeTex` now returns a matching `{map, emissive}` pair from one RNG.
+- **Still blocked:** ambulance & school-bus CC0 models. The Quaternius pack lives
+  on a Google Drive link that now reports the file inaccessible for 24h+ (not a
+  daily quota) — automated fetch is dead. Options for next session: wait on a
+  different mirror, or recolor the existing bus model (yellow = school bus) and a
+  box truck (white+red = ambulance) to deliver them without the external asset.
+
 **Session 19 (cont.) — detailed downtown city intersection for Crash Mode.**
 New `src/components/crash/cityScene.ts` (`buildCity(scene, world)`) replaces the
 old plain-box junction with a lived-in daytime block matching the user's
