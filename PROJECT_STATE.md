@@ -17,6 +17,24 @@ real-time crash simulation (lazy-loaded chunk). No backend yet.
 
 ## Current status: END OF SESSION 19
 
+**Session 19 (cont.) — detailed downtown city intersection for Crash Mode.**
+New `src/components/crash/cityScene.ts` (`buildCity(scene, world)`) replaces the
+old plain-box junction with a lived-in daytime block matching the user's
+reference art: asphalt with darker road corridors, raised concrete sidewalks
+with curbs, double-yellow centre lines, dashed lane dividers, zebra crosswalks
+and painted turn arrows; brick low-rises with **canvas-generated window
+facades** (lit/dark windows, sills, mullions), rooftop parapets + AC units, dark
+storefronts with **striped awnings**, plus a glass curtain-wall tower
+(containment colliders kept); and street dressing — trees, street lamps, traffic
+lights, glass bus shelters, benches, hydrants, bins, bike racks, simple
+pedestrians, and a small fenced **corner pocket park**. CrashMode wires it in
+(daytime sky/sun) and got two robustness fixes the bigger scene exposed: the
+carnage camera now trails inside the road corridor (clamped z) so it never clips
+a corner building, and the tally has a **wall-clock backstop** (9s / 12s after a
+crashbreaker) on top of the sim-time one so slow-mo can't hang it. All props are
+visual-only and sit clear of the crash corridors. Verified via approach + crash
+screenshots.
+
 **Session 19 — premium render pass + heavy jackpot traffic in Crash Mode.**
 Two threads, both driven by the user's reference images of clean low-poly
 production vehicles:
