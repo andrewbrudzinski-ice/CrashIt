@@ -27,10 +27,11 @@ type Phase = 'loading' | 'ready' | 'launch' | 'crashing' | 'tally';
 const TRAFFIC_COLORS = ['#c0392b', '#2980b9', '#27ae60', '#e6a817', '#8e44ad', '#c8ccd2', '#e67e22', '#16a085', '#7f8c8d', '#d35400'];
 const TRAFFIC_MODELS = ['aria', 'metro', 'vortex', 'interceptor', 'titan', 'transit', 'hauler'];
 const MEDALS = [
-  { name: 'GOLD', min: 90000, color: '#ffce3a' },
-  { name: 'SILVER', min: 45000, color: '#cdd6e0' },
-  { name: 'BRONZE', min: 18000, color: '#d08a4e' },
+  { name: 'GOLD', min: 150000, color: '#ffce3a' },
+  { name: 'SILVER', min: 80000, color: '#cdd6e0' },
+  { name: 'BRONZE', min: 35000, color: '#d08a4e' },
 ];
+const CREDIT_DIV = 100;
 function medalFor(total: number) { return MEDALS.find((m) => total >= m.min) ?? null; }
 
 interface TrafficCar { body: RAPIER.RigidBody; mesh: THREE.Group; value: number; peak: number; hit: boolean; }
@@ -170,7 +171,7 @@ export function CrashMode() {
         if (disposed) return;
         veh.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
         scene.add(veh.group);
-        traffic.push({ body: rb, mesh: veh.group, value: Math.round(900 + mass * 1.2 + (def.id === 'hauler' ? 4000 : 0)), peak: 0, hit: false });
+        traffic.push({ body: rb, mesh: veh.group, value: Math.round(500 + mass * 0.6 + (def.id === 'hauler' ? 3000 : 0)), peak: 0, hit: false });
       }));
       if (disposed) return;
 
@@ -200,6 +201,7 @@ export function CrashMode() {
       setPhase('ready');
       let launchPeak = 0;
       let impacted = false;
+      let sinceImpact = 0;
       let cbMeter = 0;         // 0..1
       let cbUsed = false;
       let timeScale = 1;
@@ -241,7 +243,7 @@ export function CrashMode() {
         });
         pickups.forEach((p) => { p.taken = false; p.mesh.visible = true; });
         playerVeh.setPaint(build.color);
-        launchPeak = 0; impacted = false; cbMeter = 0; cbUsed = false; timeScale = 1; shake = 0; settleTimer = 0;
+        launchPeak = 0; impacted = false; sinceImpact = 0; cbMeter = 0; cbUsed = false; timeScale = 1; shake = 0; settleTimer = 0;
         shockT = -1; cbBonus = 0; multFromPickups = 1; cashBonus = 0;
         runPhase = 'ready'; setPhase('ready'); setTally(null);
         inp.current.launch = false; inp.current.steer = 0; inp.current.detonate = false;
@@ -255,7 +257,7 @@ export function CrashMode() {
       const score = () => {
         let base = 0, cars = 0;
         for (const t of traffic) { if (t.hit) { cars++; base += Math.min(t.value, t.value * Math.min(1, t.peak / 7)); } }
-        const pileMult = Math.min(5, 1 + cars * 0.14) * multFromPickups;
+        const pileMult = Math.min(4, 1 + cars * 0.12) * multFromPickups;
         return { base: Math.round(base), cars, mult: +pileMult.toFixed(2), cbBonus: Math.round(cbBonus), cash: Math.round(cashBonus) };
       };
 
@@ -270,13 +272,19 @@ export function CrashMode() {
           launchPeak = Math.max(launchPeak, speed);
           const pt = player.translation();
           if (pt.x > -8 && (speed < launchPeak * 0.82 || Math.abs(lv.z) > 4)) {
-            impacted = true; runPhase = 'crashing'; setPhase('crashing');
-            timeScale = 0.25; shake = 0.9;
+            impacted = true; sinceImpact = 0; runPhase = 'crashing'; setPhase('crashing');
+            timeScale = 0.16; shake = 1.0;
             audio.impact(0.9, { glass: true, metal: true });
           }
         } else if (runPhase === 'crashing') {
-          // aftertouch: steer the wreck while it still has momentum
-          if (speed > 2) player.applyImpulse({ x: 0, y: 0, z: -inp.current.steer * player.mass() * 0.04 }, true);
+          sinceImpact += dt;
+          cbMeter = Math.min(1, cbMeter + dt * 0.18); // also fills over time so CB is always reachable
+          // aftertouch: nudge the wreck while it still has momentum, and keep it
+          // drifting forward a touch so you can steer into more traffic/pickups
+          if (speed > 1.5) {
+            player.applyImpulse({ x: 0, y: 0, z: -inp.current.steer * player.mass() * 0.05 }, true);
+            if (inp.current.steer !== 0) player.applyImpulse({ x: player.mass() * 0.012, y: 0, z: 0 }, true);
+          }
         }
 
         world.step(eq);
@@ -323,8 +331,10 @@ export function CrashMode() {
             if (d > R) return;
             const f = (1 - d / R);
             const m = rb.mass();
-            rb.applyImpulse({ x: (dx / (d || 1)) * f * m * 9, y: f * m * 7, z: (dz / (d || 1)) * f * m * 9 }, true);
-            rb.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * 3, y: (Math.random() - 0.5) * m * 3, z: (Math.random() - 0.5) * m * 3 }, true);
+            rb.applyImpulse({ x: (dx / (d || 1)) * f * m * 5, y: f * m * 4.2, z: (dz / (d || 1)) * f * m * 5 }, true);
+            rb.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * 1.2, y: (Math.random() - 0.5) * m * 1.2, z: (Math.random() - 0.5) * m * 1.2 }, true);
+            // Bump damping so the blast settles instead of bouncing forever.
+            rb.setLinearDamping(0.7); rb.setAngularDamping(1.1);
           };
           for (const t of traffic) hit(t.body);
           hit(player);
@@ -340,12 +350,17 @@ export function CrashMode() {
           let ke = Math.hypot(lv.x, lv.y, lv.z);
           for (const t of traffic) { const v = t.body.linvel(); ke += Math.hypot(v.x, v.y, v.z); }
           if (ke < 3.5) settleTimer += dt; else settleTimer = 0;
-          if (settleTimer > 1.1 && runPhase === 'crashing') {
+          // Give the player a real window to aftertouch & crashbreaker before the
+          // tally: wait until things are calm AND enough time has passed (or the
+          // crashbreaker has already gone off and settled).
+          const ready = sinceImpact > 3.2 || (cbUsed && settleTimer > 0.8);
+          const forceEnd = sinceImpact > 6; // never hang, even if cars keep tumbling
+          if (((ready && settleTimer > 1.2) || forceEnd) && runPhase === 'crashing') {
             const sc = score();
             const total = Math.round(sc.base * sc.mult + sc.cbBonus + sc.cash);
             runPhase = 'tally'; setPhase('tally');
             setTally({ base: sc.base, mult: sc.mult, cbBonus: sc.cbBonus + sc.cash, total, cars: sc.cars });
-            earnCredits(Math.max(0, Math.floor(total / 60)));
+            earnCredits(Math.max(0, Math.floor(total / CREDIT_DIV)));
             audio.stopAmbient();
           }
         }
@@ -361,11 +376,12 @@ export function CrashMode() {
           runPhase = 'launch'; setPhase('launch'); audio.startAmbient(false);
         }
 
-        // ease slow-mo back toward 1
-        timeScale += (1 - timeScale) * Math.min(1, frameDt * 1.6);
+        // ease slow-mo back toward 1 — punchy bullet-time, not a lingering crawl,
+        // so the sim advances in roughly real time and settles promptly.
+        timeScale += (1 - timeScale) * Math.min(1, frameDt * 1.4);
         if (timeScale > 0.99) timeScale = 1;
 
-        if (runPhase !== 'ready' && runPhase !== 'loading') {
+        if (runPhase === 'launch' || runPhase === 'crashing') {
           acc += frameDt * timeScale;
           let steps = 0;
           while (acc >= FIXED && steps < 8) { stepPhysics(FIXED); acc -= FIXED; steps++; }
@@ -489,7 +505,7 @@ export function CrashMode() {
                 <div><span>Pile-up multiplier</span><span>×{tally.mult.toFixed(2)}</span></div>
                 <div><span>Crashbreaker & pickups</span><span>+${tally.cbBonus.toLocaleString('en-US')}</span></div>
                 <div className="cm-tally-cars"><span>Vehicles wrecked</span><span>{tally.cars}</span></div>
-                <div className="cm-tally-credits"><span>Credits earned</span><span>◈ {Math.floor(tally.total / 60).toLocaleString('en-US')}</span></div>
+                <div className="cm-tally-credits"><span>Credits earned</span><span>◈ {Math.floor(tally.total / CREDIT_DIV).toLocaleString('en-US')}</span></div>
               </div>
               <div className="cm-tally-actions">
                 <button className="btn btn-ghost" onClick={() => close(false)}>Done</button>
