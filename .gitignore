@@ -31,3 +31,7 @@ logs/
 # Local scratch / test artifacts
 _smoke.mjs
 _scratch/
+
+# Dev-only screenshot/inspection scripts
+smoke-*.mjs
+dump-model.mjs

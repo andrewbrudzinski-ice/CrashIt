@@ -106,6 +106,7 @@ export async function loadVehicleModel(def: VehicleDef, opts: LoadOpts): Promise
   const bodyMeshByMat = new Map<string, { mesh: THREE.Mesh; area: number }>();
   const bodyMeshes: THREE.Mesh[] = [];
   const wheelRoots = new Set<THREE.Object3D>();
+  const wheelMatUuids = new Set<string>();
 
   inner.traverse((o) => { if (isWheelName(o.name)) wheelRoots.add(o); });
   const onWheel = (o: THREE.Object3D): boolean => {
@@ -148,7 +149,11 @@ export async function loadVehicleModel(def: VehicleDef, opts: LoadOpts): Promise
       matKind.set(src.uuid, kind);
     }
     mesh.material = m;
-    if (!onWheel(mesh)) {
+    if (onWheel(mesh)) {
+      // Wheel-borne materials (tyre rubber, and any rim/hub material even when it
+      // is shared with a body trim piece) must never take paint.
+      wheelMatUuids.add(src.uuid);
+    } else {
       bodyMeshes.push(mesh);
       if (matKind.get(src.uuid) === 'body') {
         const area = triAreaSum(mesh.geometry as THREE.BufferGeometry);
@@ -166,10 +171,21 @@ export async function loadVehicleModel(def: VehicleDef, opts: LoadOpts): Promise
   for (const [uuid, area] of areaByMat) if (area > bestArea) {
     bestArea = area; bodyMat = matClones.get(uuid) ?? null; bodyMesh = bodyMeshByMat.get(uuid)?.mesh ?? null;
   }
-  // Two recolour strategies: flat per-material models set the body colour; atlas-
-  // textured models repaint just the body swatch so glass/lights/tyres survive.
+  // Every distinct body material that shows on the shell (there can be several:
+  // main body, rocker sills, bumpers…). On a flat-colour model we paint them all
+  // one colour so the car reads as a single production paint job rather than a
+  // mismatched kit. Restricted to materials with off-wheel area so hub-cap/rim
+  // materials (which only appear on the wheels) keep their metal finish.
+  const bodyMats: THREE.MeshStandardMaterial[] = [];
+  for (const [uuid, kind] of matKind) if (kind === 'body' && areaByMat.has(uuid) && !wheelMatUuids.has(uuid)) { const m = matClones.get(uuid); if (m) bodyMats.push(m); }
+  // Two recolour strategies: flat per-material models set the body colour on all
+  // body mats; atlas-textured models repaint just the body swatch so
+  // glass/lights/tyres survive.
   const atlasRepaint = bodyMat && bodyMat.map ? buildAtlasRepainter(bodyMat, bodyMesh) : null;
-  const applyPaint = (hex: string) => { if (atlasRepaint) atlasRepaint(hex); else bodyMat?.color.set(hex); };
+  const applyPaint = (hex: string) => {
+    if (atlasRepaint) atlasRepaint(hex);
+    else for (const m of bodyMats) m.color.set(hex);
+  };
   if (opts.paint) applyPaint(opts.paint);
 
   const dims = { length: size.x, width: size.z, height: size.y };

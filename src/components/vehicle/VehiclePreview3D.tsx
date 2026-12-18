@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { makeStudioEnv } from './studioEnv';
 import type { VehicleBuild } from '../../game/parts/types';
 import { vehicleForChassis, type VehicleCategory } from '../../game/vehicles/vehicleAssets';
 import { loadVehicleModel, type LoadedVehicle } from './vehicleModel3d';
@@ -37,17 +37,16 @@ export function VehiclePreview3D({ build, className }: { build: VehicleBuild; cl
     renderer.setSize(mount.clientWidth, mount.clientHeight);
     renderer.setClearAlpha(0);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.0;
+    renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     mount.appendChild(renderer.domElement);
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envRT.texture;
+    const envTex = makeStudioEnv(renderer);
+    scene.environment = envTex;
 
-    scene.add(new THREE.HemisphereLight(0xdfeaff, 0x0a0d12, 1.0));
-    const key = new THREE.DirectionalLight(0xffffff, 1.7);
+    scene.add(new THREE.HemisphereLight(0xdfeaff, 0x20262e, 0.7));
+    const key = new THREE.DirectionalLight(0xffffff, 1.5);
     key.position.set(-5, 9, 5);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
@@ -90,7 +89,7 @@ export function VehiclePreview3D({ build, className }: { build: VehicleBuild; cl
     return () => {
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
-      envRT.dispose(); pmrem.dispose(); renderer.dispose();
+      envTex.dispose(); renderer.dispose();
       if (renderer.domElement.parentNode) renderer.domElement.parentNode.removeChild(renderer.domElement);
     };
   }, []);

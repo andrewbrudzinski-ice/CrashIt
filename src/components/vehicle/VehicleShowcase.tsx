@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { useGame } from '../../state/store';
 import { VEHICLES } from '../../game/vehicles/vehicleAssets';
+import { makeStudioEnv } from './studioEnv';
 import { loadVehicleModel, type BodyDamage, type LoadedVehicle } from './vehicleModel3d';
 import './vehicleShowcase.css';
 
@@ -42,24 +42,30 @@ export function VehicleShowcase() {
     const mount = mountRef.current!;
     const scene = new THREE.Scene();
     sceneRef.current = scene;
-    scene.background = new THREE.Color('#0c1118');
+    // Soft studio gradient backdrop (neutral, like a product render).
+    const bgc = document.createElement('canvas'); bgc.width = 2; bgc.height = 256;
+    const bctx = bgc.getContext('2d')!;
+    const grad = bctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, '#525a64'); grad.addColorStop(0.55, '#3a4049'); grad.addColorStop(1, '#262b31');
+    bctx.fillStyle = grad; bctx.fillRect(0, 0, 2, 256);
+    const bgTex = new THREE.CanvasTexture(bgc); bgTex.colorSpace = THREE.SRGBColorSpace;
+    scene.background = bgTex;
 
     const camera = new THREE.PerspectiveCamera(40, mount.clientWidth / mount.clientHeight, 0.1, 200);
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     renderer.setSize(mount.clientWidth, mount.clientHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.0;
+    renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     mount.appendChild(renderer.domElement);
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envRT.texture;
+    const envTex = makeStudioEnv(renderer);
+    scene.environment = envTex;
 
-    scene.add(new THREE.HemisphereLight(0xdfeaff, 0x0a0d12, 1.0));
-    const key = new THREE.DirectionalLight(0xffffff, 1.7);
+    scene.add(new THREE.HemisphereLight(0xdfeaff, 0x20262e, 0.7));
+    const key = new THREE.DirectionalLight(0xffffff, 1.5);
     key.position.set(-6, 11, 6);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
@@ -114,7 +120,7 @@ export function VehicleShowcase() {
       window.removeEventListener('pointerup', upFn);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('resize', onResize);
-      envRT.dispose(); pmrem.dispose(); renderer.dispose();
+      envTex.dispose(); bgTex.dispose(); renderer.dispose();
       if (renderer.domElement.parentNode) renderer.domElement.parentNode.removeChild(renderer.domElement);
     };
   }, []);
@@ -131,8 +137,11 @@ export function VehicleShowcase() {
       if (loadedRef.current) scene.remove(loadedRef.current.group);
       loadedRef.current = veh;
       scene.add(veh.group);
-      orbit.current.target.set(0, targetLength * 0.16, 0);
-      orbit.current.radius = targetLength * 2.9;
+      // Frame by the model's real bounding sphere so tall/large vehicles (vans,
+      // buses) sit fully in shot instead of overflowing the viewport.
+      const sph = new THREE.Box3().setFromObject(veh.group).getBoundingSphere(new THREE.Sphere());
+      orbit.current.target.set(0, sph.center.y, 0);
+      orbit.current.radius = Math.max(targetLength * 2.6, sph.radius * 5.3);
       veh.deform(dmgMap(cfg.current.damage), 1);
       setLoading(false);
     }).catch(() => { if (!cancelled) setLoading(false); });
