@@ -23,6 +23,9 @@ export function GarageScreen() {
   const crashHistory = useGame((s) => s.crashHistory);
   const startReplay = useGame((s) => s.startReplay);
   const credits = useGame((s) => s.credits);
+  const activeBuildId = useGame((s) => s.activeBuildId);
+  const setActiveBuild = useGame((s) => s.setActiveBuild);
+  const setCrashModeOpen = useGame((s) => s.setCrashModeOpen);
   const [shareBuild, setShareBuild] = useState<VehicleBuild | null>(null);
   const [showSettings, setShowSettings] = useState(false);
 
@@ -60,6 +63,19 @@ export function GarageScreen() {
         <button className="btn btn-primary btn-block garage-new" onClick={handleNew}>
           + New Vehicle
         </button>
+
+        {builds.length > 0 && (
+          <button
+            className="garage-crashmode"
+            onClick={() => {
+              if (!activeBuildId || !builds.some((b) => b.id === activeBuildId)) setActiveBuild(builds[0].id);
+              setCrashModeOpen(true);
+            }}
+          >
+            <span className="gcm-title">💥 CRASH MODE</span>
+            <span className="gcm-sub">Launch into the junction · biggest pile-up wins</span>
+          </button>
+        )}
 
         <div className="garage-list">
           {builds.map((b) => {

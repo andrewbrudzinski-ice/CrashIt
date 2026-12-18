@@ -62,6 +62,8 @@ interface GameState {
   replay: CrashRecord | null;
   /** Dev-only vehicle showcase overlay (not persisted). */
   showcaseOpen: boolean;
+  /** Burnout-style Crash Mode overlay (not persisted). */
+  crashModeOpen: boolean;
 
   // --- navigation ---
   setScreen: (s: Screen) => void;
@@ -83,6 +85,7 @@ interface GameState {
   startReplay: (record: CrashRecord) => void;
   endReplay: () => void;
   setShowcaseOpen: (v: boolean) => void;
+  setCrashModeOpen: (v: boolean) => void;
   deleteCrash: (id: string) => void;
   importBuild: (build: VehicleBuild, open?: boolean) => string;
 
@@ -127,9 +130,11 @@ export const useGame = create<GameState>()(
       crashHistory: [],
       replay: null,
       showcaseOpen: false,
+      crashModeOpen: false,
 
       setScreen: (s) => set({ screen: s }),
       setShowcaseOpen: (v) => set({ showcaseOpen: v }),
+      setCrashModeOpen: (v) => set({ crashModeOpen: v }),
       openBuilder: (buildId) => set({ activeBuildId: buildId, screen: 'builder' }),
 
       startChallenge: (challengeId, buildId) =>

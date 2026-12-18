@@ -8,6 +8,7 @@ import { LabScreen } from './app/screens/LabScreen';
 import { ChallengesScreen } from './app/screens/ChallengesScreen';
 import { ReplayHost } from './components/crash/ReplayHost';
 import { VehicleShowcase } from './components/vehicle/VehicleShowcase';
+import { CrashMode } from './components/crash/CrashMode';
 import type { VehicleBuild } from './game/parts/types';
 import { readSharedBuildFromUrl, clearSharedBuildFromUrl } from './game/vehicle/shareCodec';
 import './app/app.css';
@@ -17,6 +18,7 @@ export function App() {
   const importBuild = useGame((s) => s.importBuild);
   const reduceMotion = useGame((s) => s.settings.reduceMotion);
   const showcaseOpen = useGame((s) => s.showcaseOpen);
+  const crashModeOpen = useGame((s) => s.crashModeOpen);
   const [shared, setShared] = useState<VehicleBuild | null>(null);
 
   // On first load, offer to import a build shared via URL hash.
@@ -38,6 +40,7 @@ export function App() {
       <BottomNav />
       <ReplayHost />
       {showcaseOpen && <VehicleShowcase />}
+      {crashModeOpen && <CrashMode />}
 
       {shared && (
         <div className="import-backdrop" onClick={() => setShared(null)}>

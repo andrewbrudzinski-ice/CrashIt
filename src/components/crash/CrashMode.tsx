@@ -1,0 +1,504 @@
+import { useEffect, useRef, useState, useCallback } from 'react';
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { initRapier } from '../../game/sim/crashSim';
+import { loadVehicleModel, type LoadedVehicle } from '../vehicle/vehicleModel3d';
+import { vehicleForChassis, vehicleById } from '../../game/vehicles/vehicleAssets';
+import { deriveStats } from '../../game/vehicle/deriveStats';
+import { audio } from '../../game/audio/audio';
+import { useGame } from '../../state/store';
+import './crashMode.css';
+
+/**
+ * Crash Mode — a Burnout 2: Point of Impact "Crash" homage.
+ *
+ * Launch your built car into a packed junction, cause the biggest pile-up you
+ * can, steer the wreck with AFTERTOUCH to catch more traffic and pickups, and
+ * trigger a CRASHBREAKER detonation to blow the whole intersection apart. Damage
+ * is scored in dollars; the total converts to credits.
+ *
+ * Unlike the engineering crash-test (pre-baked & deterministic), this is a LIVE
+ * interactive Rapier sim stepped on the render thread with player input.
+ */
+
+type Phase = 'loading' | 'ready' | 'launch' | 'crashing' | 'tally';
+
+const TRAFFIC_COLORS = ['#c0392b', '#2980b9', '#27ae60', '#e6a817', '#8e44ad', '#c8ccd2', '#e67e22', '#16a085', '#7f8c8d', '#d35400'];
+const TRAFFIC_MODELS = ['aria', 'metro', 'vortex', 'interceptor', 'titan', 'transit', 'hauler'];
+const MEDALS = [
+  { name: 'GOLD', min: 90000, color: '#ffce3a' },
+  { name: 'SILVER', min: 45000, color: '#cdd6e0' },
+  { name: 'BRONZE', min: 18000, color: '#d08a4e' },
+];
+function medalFor(total: number) { return MEDALS.find((m) => total >= m.min) ?? null; }
+
+interface TrafficCar { body: RAPIER.RigidBody; mesh: THREE.Group; value: number; peak: number; hit: boolean; }
+interface Pickup { mesh: THREE.Group; pos: THREE.Vector3; kind: 'mult' | 'cash'; taken: boolean; }
+
+export function CrashMode() {
+  const close = useGame((s) => s.setCrashModeOpen);
+  const earnCredits = useGame((s) => s.earnCredits);
+  const activeId = useGame((s) => s.activeBuildId);
+  const build = useGame((s) => s.builds.find((b) => b.id === activeId));
+
+  const mountRef = useRef<HTMLDivElement>(null);
+  const [phase, setPhase] = useState<Phase>('loading');
+  const [hud, setHud] = useState({ damage: 0, cars: 0, mult: 1, cb: 0, cbReady: false });
+  const [tally, setTally] = useState<{ base: number; mult: number; cbBonus: number; total: number; cars: number } | null>(null);
+
+  // input refs read by the physics loop
+  const inp = useRef({ launch: false, steer: 0, detonate: false, restart: 0 });
+  const restart = useCallback(() => { inp.current.restart++; }, []);
+  const launch = useCallback(() => { inp.current.launch = true; }, []);
+
+  useEffect(() => {
+    if (!build) return;
+    let disposed = false;
+    const mount = mountRef.current!;
+    const cleanup: (() => void)[] = [];
+
+    (async () => {
+      await initRapier();
+      if (disposed) return;
+      audio.unlock();
+
+      // ---------- Three scene ----------
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color('#141b26');
+      scene.fog = new THREE.Fog('#141b26', 60, 160);
+      const camera = new THREE.PerspectiveCamera(50, mount.clientWidth / mount.clientHeight, 0.1, 400);
+      const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+      renderer.setSize(mount.clientWidth, mount.clientHeight);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.0;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      mount.appendChild(renderer.domElement);
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envRT.texture;
+
+      scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x1a2230, 1.0));
+      const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+      sun.position.set(-20, 40, 18);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.near = 1; sun.shadow.camera.far = 140;
+      sun.shadow.camera.left = -40; sun.shadow.camera.right = 40; sun.shadow.camera.top = 40; sun.shadow.camera.bottom = -40;
+      sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
+      scene.add(sun);
+
+      // ---------- Rapier world ----------
+      const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+      const eq = new RAPIER.EventQueue(true);
+
+      // Ground
+      const groundMat = new THREE.MeshStandardMaterial({ color: 0x20262e, roughness: 0.96, metalness: 0 });
+      const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), groundMat);
+      ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+      world.createCollider(RAPIER.ColliderDesc.cuboid(200, 0.5, 200).setTranslation(0, -0.5, 0).setFriction(0.9));
+
+      // Roads (asphalt strips crossing at origin) + lane dashes
+      const road = new THREE.MeshStandardMaterial({ color: 0x33373d, roughness: 0.85, metalness: 0 });
+      const rx = new THREE.Mesh(new THREE.PlaneGeometry(200, 16), road); rx.rotation.x = -Math.PI / 2; rx.position.y = 0.01; scene.add(rx);
+      const rz = new THREE.Mesh(new THREE.PlaneGeometry(16, 200), road); rz.rotation.x = -Math.PI / 2; rz.position.y = 0.011; scene.add(rz);
+      const dashMat = new THREE.MeshStandardMaterial({ color: 0xd8c24a, roughness: 0.6 });
+      for (let i = -90; i <= 90; i += 8) {
+        if (Math.abs(i) < 10) continue;
+        const d1 = new THREE.Mesh(new THREE.PlaneGeometry(4, 0.4), dashMat); d1.rotation.x = -Math.PI / 2; d1.position.set(i, 0.02, 0); scene.add(d1);
+        const d2 = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 4), dashMat); d2.rotation.x = -Math.PI / 2; d2.position.set(0, 0.02, i); scene.add(d2);
+      }
+
+      // Corner buildings (framing + containment)
+      const bColors = [0x3a4654, 0x4a3f4f, 0x394b43, 0x50463a];
+      const corners: [number, number][] = [[-26, -26], [26, -26], [-26, 26], [26, 26]];
+      corners.forEach(([cx, cz], i) => {
+        const h = 14 + (i % 3) * 8;
+        const bm = new THREE.Mesh(new THREE.BoxGeometry(22, h, 22), new THREE.MeshStandardMaterial({ color: bColors[i], roughness: 0.8, metalness: 0.1 }));
+        bm.position.set(cx, h / 2, cz); bm.castShadow = true; bm.receiveShadow = true; scene.add(bm);
+        world.createCollider(RAPIER.ColliderDesc.cuboid(11, h / 2, 11).setTranslation(cx, h / 2, cz));
+      });
+
+      // ---------- Vehicles ----------
+      const CAR = { hx: 2.15, hy: 0.6, hz: 0.95 }; // half extents (~4.3 x 1.2 x 1.9)
+      const stats = deriveStats(build);
+      const playerLen = Math.max(3.6, Math.min(5.4, stats.length));
+      const playerMass = Math.max(900, Math.min(2600, stats.mass));
+
+      // player body: starts on the -x approach, aimed +x
+      const START_X = -46;
+      const pDesc = RAPIER.RigidBodyDesc.dynamic().setTranslation(START_X, CAR.hy + 0.15, 0)
+        .setLinearDamping(0.12).setAngularDamping(0.4).setCcdEnabled(true);
+      const player = world.createRigidBody(pDesc);
+      const pvol = 8 * CAR.hx * CAR.hy * CAR.hz;
+      world.createCollider(RAPIER.ColliderDesc.cuboid(CAR.hx, CAR.hy, CAR.hz).setDensity(playerMass / pvol).setFriction(0.7).setRestitution(0.2)
+        .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), player);
+
+      const pDef = vehicleForChassis(build.parts.chassis);
+      const playerVeh = await loadVehicleModel(pDef, { paint: build.color, targetLength: playerLen, groundY: -CAR.hy });
+      if (disposed) { renderer.dispose(); return; }
+      playerVeh.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      scene.add(playerVeh.group);
+
+      // traffic: dense cross-junction jam
+      const traffic: TrafficCar[] = [];
+      const trafficDefs = TRAFFIC_MODELS.map((id) => vehicleById(id));
+      let seed = 1337;
+      const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+      // grid of cars across the intersection, drifting along ±z (cross traffic)
+      const spots: { x: number; z: number; vz: number }[] = [];
+      for (let lane = 0; lane < 5; lane++) {
+        const x = -5 + lane * 2.6;
+        const dir = lane % 2 === 0 ? 1 : -1;
+        for (let k = 0; k < 4; k++) spots.push({ x, z: -12 + k * 8 + dir * 2, vz: dir * (3 + rnd() * 3) });
+      }
+      // a few parked near the far side for the pile to build into
+      for (let k = 0; k < 4; k++) spots.push({ x: 7 + (k % 2) * 2.4, z: -4 + k * 2.6, vz: 0 });
+
+      await Promise.all(spots.map(async (s, i) => {
+        const def = trafficDefs[i % trafficDefs.length];
+        const color = TRAFFIC_COLORS[i % TRAFFIC_COLORS.length];
+        const d = RAPIER.RigidBodyDesc.dynamic().setTranslation(s.x, CAR.hy + 0.15, s.z)
+          .setLinvel(0, 0, s.vz).setLinearDamping(0.2).setAngularDamping(0.5).setCcdEnabled(true);
+        const rb = world.createRigidBody(d);
+        const mass = 1000 + rnd() * 700;
+        const vol = 8 * CAR.hx * CAR.hy * CAR.hz;
+        world.createCollider(RAPIER.ColliderDesc.cuboid(CAR.hx, CAR.hy, CAR.hz).setDensity(mass / vol).setFriction(0.7).setRestitution(0.25), rb);
+        const veh = await loadVehicleModel(def, { paint: color, targetLength: 4.3, groundY: -CAR.hy });
+        if (disposed) return;
+        veh.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+        scene.add(veh.group);
+        traffic.push({ body: rb, mesh: veh.group, value: Math.round(900 + mass * 1.2 + (def.id === 'hauler' ? 4000 : 0)), peak: 0, hit: false });
+      }));
+      if (disposed) return;
+
+      // pickups (aftertouch targets): multiplier + cash, floating over the far road
+      const pickups: Pickup[] = [];
+      const addPickup = (x: number, z: number, kind: 'mult' | 'cash') => {
+        const g = new THREE.Group();
+        const col = kind === 'mult' ? 0x2ee6c6 : 0xffce3a;
+        const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.9, 0), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.8, roughness: 0.3 }));
+        g.add(core); g.position.set(x, 1.6, z); scene.add(g);
+        pickups.push({ mesh: g, pos: new THREE.Vector3(x, 1.6, z), kind, taken: false });
+      };
+      addPickup(14, -6, 'mult'); addPickup(16, 6, 'cash'); addPickup(22, 0, 'mult'); addPickup(10, 10, 'cash');
+
+      const allVeh: LoadedVehicle[] = [playerVeh];
+
+      // ---------- Effects: crashbreaker shock sphere ----------
+      const shock = new THREE.Mesh(
+        new THREE.SphereGeometry(1, 24, 16),
+        new THREE.MeshBasicMaterial({ color: 0xffa23a, transparent: true, opacity: 0, depthWrite: false }),
+      );
+      shock.visible = false; scene.add(shock);
+      const flash = new THREE.PointLight(0xffb060, 0, 60); scene.add(flash);
+
+      // ---------- Run state ----------
+      let runPhase: Phase = 'ready';
+      setPhase('ready');
+      let launchPeak = 0;
+      let impacted = false;
+      let cbMeter = 0;         // 0..1
+      let cbUsed = false;
+      let timeScale = 1;
+      let shake = 0;
+      let settleTimer = 0;
+      let shockT = -1;         // >=0 while shock animating
+      let cbBonus = 0;
+      let multFromPickups = 1;
+      let cashBonus = 0;
+      let flashT = 0;
+      const centroid = new THREE.Vector3();
+
+      const applyToMeshes = () => {
+        const pt = player.translation(), pq = player.rotation();
+        playerVeh.group.position.set(pt.x, pt.y, pt.z);
+        playerVeh.group.quaternion.set(pq.x, pq.y, pq.z, pq.w);
+        for (const t of traffic) {
+          const tt = t.body.translation(), tq = t.body.rotation();
+          t.mesh.position.set(tt.x, tt.y, tt.z);
+          t.mesh.quaternion.set(tq.x, tq.y, tq.z, tq.w);
+        }
+      };
+      applyToMeshes();
+
+      // initial camera: behind the player looking down the approach
+      camera.position.set(START_X - 11, 6, 9);
+      camera.lookAt(START_X + 6, 1, 0);
+
+      const resetRun = () => {
+        player.setTranslation({ x: START_X, y: CAR.hy + 0.15, z: 0 }, true);
+        player.setLinvel({ x: 0, y: 0, z: 0 }, true); player.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        player.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+        spots.forEach((s, i) => {
+          const t = traffic[i]; if (!t) return;
+          t.body.setTranslation({ x: s.x, y: CAR.hy + 0.15, z: s.z }, true);
+          t.body.setLinvel({ x: 0, y: 0, z: s.vz }, true); t.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          t.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+          t.peak = 0; t.hit = false;
+        });
+        pickups.forEach((p) => { p.taken = false; p.mesh.visible = true; });
+        playerVeh.setPaint(build.color);
+        launchPeak = 0; impacted = false; cbMeter = 0; cbUsed = false; timeScale = 1; shake = 0; settleTimer = 0;
+        shockT = -1; cbBonus = 0; multFromPickups = 1; cashBonus = 0;
+        runPhase = 'ready'; setPhase('ready'); setTally(null);
+        inp.current.launch = false; inp.current.steer = 0; inp.current.detonate = false;
+        applyToMeshes();
+      };
+
+      // ---------- Loop ----------
+      const FIXED = 1 / 120;
+      let acc = 0, last = performance.now(), raf = 0, hudThrottle = 0, lastRestart = inp.current.restart;
+
+      const score = () => {
+        let base = 0, cars = 0;
+        for (const t of traffic) { if (t.hit) { cars++; base += Math.min(t.value, t.value * Math.min(1, t.peak / 7)); } }
+        const pileMult = Math.min(5, 1 + cars * 0.14) * multFromPickups;
+        return { base: Math.round(base), cars, mult: +pileMult.toFixed(2), cbBonus: Math.round(cbBonus), cash: Math.round(cashBonus) };
+      };
+
+      const stepPhysics = (dt: number) => {
+        // player control
+        const lv = player.linvel();
+        const speed = Math.hypot(lv.x, lv.y, lv.z);
+        if (runPhase === 'launch' && !impacted) {
+          const target = 58; // m/s launch speed
+          if (speed < target) player.applyImpulse({ x: (target - speed) * player.mass() * 0.06, y: 0, z: 0 }, true);
+          player.applyImpulse({ x: 0, y: 0, z: -inp.current.steer * player.mass() * 0.03 }, true);
+          launchPeak = Math.max(launchPeak, speed);
+          const pt = player.translation();
+          if (pt.x > -8 && (speed < launchPeak * 0.82 || Math.abs(lv.z) > 4)) {
+            impacted = true; runPhase = 'crashing'; setPhase('crashing');
+            timeScale = 0.25; shake = 0.9;
+            audio.impact(0.9, { glass: true, metal: true });
+          }
+        } else if (runPhase === 'crashing') {
+          // aftertouch: steer the wreck while it still has momentum
+          if (speed > 2) player.applyImpulse({ x: 0, y: 0, z: -inp.current.steer * player.mass() * 0.04 }, true);
+        }
+
+        world.step(eq);
+
+        // collision-driven slow-mo + audio for fresh hits
+        eq.drainCollisionEvents((_h1, _h2, started) => {
+          if (started && impacted) { /* keep it cheap; big hits handled by speed below */ }
+        });
+
+        // scoring: a traffic car that gains speed has been hit
+        let freshBig = false;
+        for (const t of traffic) {
+          const v = t.body.linvel();
+          const s = Math.hypot(v.x, v.y, v.z);
+          if (s > t.peak) t.peak = s;
+          if (!t.hit && s > 2.2) {
+            t.hit = true; cbMeter = Math.min(1, cbMeter + 0.12);
+            if (impacted) freshBig = true;
+          }
+        }
+        if (freshBig && timeScale > 0.9) { timeScale = 0.4; shake = Math.max(shake, 0.4); audio.impact(0.5, { metal: true }); }
+
+        // pickups: grab by proximity of the player wreck
+        if (impacted) {
+          const pt = player.translation();
+          for (const p of pickups) {
+            if (p.taken) continue;
+            if (Math.hypot(pt.x - p.pos.x, pt.z - p.pos.z) < 3.2) {
+              p.taken = true; p.mesh.visible = false;
+              if (p.kind === 'mult') { multFromPickups += 0.5; } else { cashBonus += 5000; }
+              audio.blip(880, 0.1);
+            }
+          }
+        }
+
+        // crashbreaker detonation
+        if (inp.current.detonate && cbMeter >= 1 && !cbUsed && impacted) {
+          cbUsed = true; inp.current.detonate = false;
+          const pt = player.translation();
+          const R = 22;
+          const hit = (rb: RAPIER.RigidBody) => {
+            const p = rb.translation();
+            const dx = p.x - pt.x, dz = p.z - pt.z; const d = Math.hypot(dx, dz);
+            if (d > R) return;
+            const f = (1 - d / R);
+            const m = rb.mass();
+            rb.applyImpulse({ x: (dx / (d || 1)) * f * m * 9, y: f * m * 7, z: (dz / (d || 1)) * f * m * 9 }, true);
+            rb.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * 3, y: (Math.random() - 0.5) * m * 3, z: (Math.random() - 0.5) * m * 3 }, true);
+          };
+          for (const t of traffic) hit(t.body);
+          hit(player);
+          cbBonus += 12000;
+          shockT = 0; shock.position.set(pt.x, pt.y + 0.5, pt.z); shock.visible = true;
+          flash.position.set(pt.x, pt.y + 2, pt.z); flashT = 0.001;
+          timeScale = 0.3; shake = 1.1;
+          audio.impact(1.0, { glass: true, metal: true });
+        }
+
+        // settle detection → tally
+        if (impacted) {
+          let ke = Math.hypot(lv.x, lv.y, lv.z);
+          for (const t of traffic) { const v = t.body.linvel(); ke += Math.hypot(v.x, v.y, v.z); }
+          if (ke < 3.5) settleTimer += dt; else settleTimer = 0;
+          if (settleTimer > 1.1 && runPhase === 'crashing') {
+            const sc = score();
+            const total = Math.round(sc.base * sc.mult + sc.cbBonus + sc.cash);
+            runPhase = 'tally'; setPhase('tally');
+            setTally({ base: sc.base, mult: sc.mult, cbBonus: sc.cbBonus + sc.cash, total, cars: sc.cars });
+            earnCredits(Math.max(0, Math.floor(total / 60)));
+            audio.stopAmbient();
+          }
+        }
+      };
+
+      const loop = () => {
+        raf = requestAnimationFrame(loop);
+        const now = performance.now();
+        let frameDt = Math.min(0.05, (now - last) / 1000); last = now;
+
+        if (inp.current.restart !== lastRestart) { lastRestart = inp.current.restart; resetRun(); }
+        if (runPhase === 'ready' && inp.current.launch) {
+          runPhase = 'launch'; setPhase('launch'); audio.startAmbient(false);
+        }
+
+        // ease slow-mo back toward 1
+        timeScale += (1 - timeScale) * Math.min(1, frameDt * 1.6);
+        if (timeScale > 0.99) timeScale = 1;
+
+        if (runPhase !== 'ready' && runPhase !== 'loading') {
+          acc += frameDt * timeScale;
+          let steps = 0;
+          while (acc >= FIXED && steps < 8) { stepPhysics(FIXED); acc -= FIXED; steps++; }
+        }
+        applyToMeshes();
+
+        // spin pickups
+        for (const p of pickups) if (!p.taken) p.mesh.rotation.y += frameDt * 1.5;
+
+        // shock sphere animation
+        if (shockT >= 0) {
+          shockT += frameDt;
+          const r = shockT * 60; const o = Math.max(0, 0.6 - shockT * 1.2);
+          shock.scale.setScalar(r); (shock.material as THREE.MeshBasicMaterial).opacity = o;
+          if (o <= 0) { shock.visible = false; shockT = -1; }
+        }
+        if (flashT > 0) { flashT += frameDt; flash.intensity = Math.max(0, 50 * (1 - flashT * 3)); if (flash.intensity <= 0) flashT = 0; }
+
+        // ---------- camera ----------
+        const pt = player.translation();
+        if (!impacted) {
+          const want = new THREE.Vector3(pt.x - 11, 6.5, 9);
+          camera.position.lerp(want, Math.min(1, frameDt * 3));
+          camera.lookAt(pt.x + 8, 1.2, 0);
+        } else {
+          // frame the carnage centroid
+          centroid.set(pt.x, 1, pt.z); let n = 1;
+          for (const t of traffic) { if (t.hit) { const p = t.body.translation(); centroid.x += p.x; centroid.z += p.z; n++; } }
+          centroid.multiplyScalar(1 / n); centroid.y = 1.5;
+          const want = new THREE.Vector3(centroid.x - 16, 12, 18);
+          camera.position.lerp(want, Math.min(1, frameDt * 1.6));
+          const look = centroid.clone();
+          if (shake > 0.001) { look.x += (Math.random() - 0.5) * shake; look.y += (Math.random() - 0.5) * shake; shake *= Math.pow(0.02, frameDt); }
+          camera.lookAt(look);
+        }
+
+        // engine audio while launching
+        if (runPhase === 'launch' && !impacted) {
+          const lv = player.linvel(); audio.updateAmbient(Math.hypot(lv.x, lv.y, lv.z) * 3.6, timeScale, 0);
+        }
+
+        // throttled HUD update
+        hudThrottle += frameDt;
+        if (hudThrottle > 0.08) {
+          hudThrottle = 0;
+          const sc = score();
+          setHud({ damage: Math.round(sc.base * sc.mult + sc.cbBonus + sc.cash), cars: sc.cars, mult: sc.mult, cb: cbMeter, cbReady: cbMeter >= 1 && !cbUsed && impacted });
+        }
+
+        renderer.render(scene, camera);
+      };
+      loop();
+
+      const onResize = () => { camera.aspect = mount.clientWidth / mount.clientHeight; camera.updateProjectionMatrix(); renderer.setSize(mount.clientWidth, mount.clientHeight); };
+      window.addEventListener('resize', onResize);
+      cleanup.push(() => {
+        cancelAnimationFrame(raf);
+        window.removeEventListener('resize', onResize);
+        audio.stopAmbient();
+        envRT.dispose(); pmrem.dispose(); renderer.dispose(); world.free(); eq.free();
+        for (const v of allVeh) v.group.traverse((o) => { const m = o as THREE.Mesh; if (m.geometry) m.geometry.dispose(); });
+        if (renderer.domElement.parentNode) renderer.domElement.parentNode.removeChild(renderer.domElement);
+      });
+    })();
+
+    return () => { disposed = true; cleanup.forEach((f) => f()); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [build?.id]);
+
+  if (!build) {
+    return (
+      <div className="cm-root">
+        <div className="cm-empty">No active vehicle. Build or select one first.<button className="btn btn-primary" onClick={() => close(false)}>Close</button></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="cm-root">
+      <div className="cm-stage" ref={mountRef} />
+
+      <div className="cm-top">
+        <button className="cm-x" onClick={() => close(false)} aria-label="Exit">✕</button>
+        <div className="cm-score">
+          <span className="cm-dmg">${hud.damage.toLocaleString('en-US')}</span>
+          {hud.cars > 0 && <span className="cm-sub">{hud.cars} cars · ×{hud.mult.toFixed(1)}</span>}
+        </div>
+      </div>
+
+      {(phase === 'launch' || phase === 'crashing') && (
+        <div className="cm-cb">
+          <div className="cm-cb-bar"><div className="cm-cb-fill" style={{ width: `${Math.round(hud.cb * 100)}%` }} /></div>
+          <span className="cm-cb-lab">CRASHBREAKER</span>
+        </div>
+      )}
+
+      {phase === 'ready' && (
+        <div className="cm-launch">
+          <div className="cm-launch-hint">Smash into the junction. Cause maximum carnage.</div>
+          <button className="cm-launch-btn" onClick={launch}>LAUNCH ▶</button>
+        </div>
+      )}
+
+      {phase === 'crashing' && (
+        <div className="cm-controls">
+          <button className="cm-after" onPointerDown={() => (inp.current.steer = 1)} onPointerUp={() => (inp.current.steer = 0)} onPointerLeave={() => (inp.current.steer = 0)}>◀</button>
+          <button className={`cm-detonate${hud.cbReady ? ' ready' : ''}`} disabled={!hud.cbReady} onPointerDown={() => (inp.current.detonate = true)}>CRASHBREAKER</button>
+          <button className="cm-after" onPointerDown={() => (inp.current.steer = -1)} onPointerUp={() => (inp.current.steer = 0)} onPointerLeave={() => (inp.current.steer = 0)}>▶</button>
+        </div>
+      )}
+
+      {phase === 'tally' && tally && (() => {
+        const medal = medalFor(tally.total);
+        return (
+          <div className="cm-tally">
+            <div className="cm-tally-card">
+              {medal && <div className="cm-medal" style={{ color: medal.color }}>{medal.name}</div>}
+              <div className="cm-tally-total">${tally.total.toLocaleString('en-US')}</div>
+              <div className="cm-tally-rows">
+                <div><span>Impact damage</span><span>${tally.base.toLocaleString('en-US')}</span></div>
+                <div><span>Pile-up multiplier</span><span>×{tally.mult.toFixed(2)}</span></div>
+                <div><span>Crashbreaker & pickups</span><span>+${tally.cbBonus.toLocaleString('en-US')}</span></div>
+                <div className="cm-tally-cars"><span>Vehicles wrecked</span><span>{tally.cars}</span></div>
+                <div className="cm-tally-credits"><span>Credits earned</span><span>◈ {Math.floor(tally.total / 60).toLocaleString('en-US')}</span></div>
+              </div>
+              <div className="cm-tally-actions">
+                <button className="btn btn-ghost" onClick={() => close(false)}>Done</button>
+                <button className="btn btn-primary" onClick={restart}>Crash Again</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+}
