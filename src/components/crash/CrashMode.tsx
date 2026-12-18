@@ -25,7 +25,13 @@ import './crashMode.css';
 type Phase = 'loading' | 'ready' | 'launch' | 'crashing' | 'tally';
 
 const TRAFFIC_COLORS = ['#c0392b', '#2980b9', '#27ae60', '#e6a817', '#8e44ad', '#c8ccd2', '#e67e22', '#16a085', '#7f8c8d', '#d35400'];
-const TRAFFIC_MODELS = ['aria', 'metro', 'vortex', 'interceptor', 'titan', 'transit', 'hauler'];
+const TRAFFIC_MODELS = ['aria', 'metro', 'vortex', 'interceptor', 'titan', 'transit'];
+// Heavy jackpot vehicles — full-size, massive, worth a fortune to wreck. Spawned
+// explicitly (not in the car rotation) as the big obstacles the pile smashes into.
+const HEAVY: Record<string, { len: number; hx: number; hy: number; hz: number; mass: number; value: number }> = {
+  hauler: { len: 11, hx: 5.5, hy: 1.55, hz: 1.25, mass: 3800, value: 9000 },
+  transit: { len: 5.6, hx: 2.8, hy: 1.0, hz: 1.0, mass: 2200, value: 2600 },
+};
 const MEDALS = [
   { name: 'GOLD', min: 150000, color: '#ffce3a' },
   { name: 'SILVER', min: 80000, color: '#cdd6e0' },
@@ -34,7 +40,10 @@ const MEDALS = [
 const CREDIT_DIV = 100;
 function medalFor(total: number) { return MEDALS.find((m) => total >= m.min) ?? null; }
 
-interface TrafficCar { body: RAPIER.RigidBody; mesh: THREE.Group; value: number; peak: number; hit: boolean; }
+interface Quat { x: number; y: number; z: number; w: number; }
+interface TrafficCar { body: RAPIER.RigidBody; mesh: THREE.Group; value: number; peak: number; hit: boolean; sx: number; sy: number; sz: number; svz: number; srot: Quat; }
+/** Quaternion for a rotation of `a` radians about the +Y axis. */
+const quatY = (a: number): Quat => ({ x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) });
 interface Pickup { mesh: THREE.Group; pos: THREE.Vector3; kind: 'mult' | 'cash'; taken: boolean; }
 
 export function CrashMode() {
@@ -150,7 +159,8 @@ export function CrashMode() {
       let seed = 1337;
       const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
       // grid of cars across the intersection, drifting along ±z (cross traffic)
-      const spots: { x: number; z: number; vz: number }[] = [];
+      type Spot = { x: number; z: number; vz: number; model?: string; rot?: number };
+      const spots: Spot[] = [];
       for (let lane = 0; lane < 5; lane++) {
         const x = -5 + lane * 2.6;
         const dir = lane % 2 === 0 ? 1 : -1;
@@ -158,21 +168,32 @@ export function CrashMode() {
       }
       // a few parked near the far side for the pile to build into
       for (let k = 0; k < 4; k++) spots.push({ x: 7 + (k % 2) * 2.4, z: -4 + k * 2.6, vz: 0 });
+      // Heavy jackpot targets: buses & a van, lying across the plow path (rot π/2
+      // turns their long axis along z) so the player T-bones the broadside and the
+      // whole pile slams into them. Each is worth a fortune to wreck.
+      spots.push({ x: 6, z: -3, vz: 0, model: 'hauler', rot: Math.PI / 2 });
+      spots.push({ x: 16, z: 3, vz: 0, model: 'hauler', rot: Math.PI / 2 });
+      spots.push({ x: 10, z: -6, vz: 0, model: 'transit', rot: Math.PI / 2 });
 
       await Promise.all(spots.map(async (s, i) => {
-        const def = trafficDefs[i % trafficDefs.length];
+        const heavy = s.model ? HEAVY[s.model] : undefined;
+        const def = s.model ? vehicleById(s.model) : trafficDefs[i % trafficDefs.length];
         const color = TRAFFIC_COLORS[i % TRAFFIC_COLORS.length];
-        const d = RAPIER.RigidBodyDesc.dynamic().setTranslation(s.x, CAR.hy + 0.15, s.z)
+        const hx = heavy ? heavy.hx : CAR.hx, hy = heavy ? heavy.hy : CAR.hy, hz = heavy ? heavy.hz : CAR.hz;
+        const sy = hy + 0.15;
+        const srot = quatY(s.rot ?? 0);
+        const d = RAPIER.RigidBodyDesc.dynamic().setTranslation(s.x, sy, s.z).setRotation(srot)
           .setLinvel(0, 0, s.vz).setLinearDamping(0.2).setAngularDamping(0.5).setCcdEnabled(true);
         const rb = world.createRigidBody(d);
-        const mass = 1000 + rnd() * 700;
-        const vol = 8 * CAR.hx * CAR.hy * CAR.hz;
-        world.createCollider(RAPIER.ColliderDesc.cuboid(CAR.hx, CAR.hy, CAR.hz).setDensity(mass / vol).setFriction(0.7).setRestitution(0.25), rb);
-        const veh = await loadVehicleModel(def, { paint: color, targetLength: 4.3, groundY: -CAR.hy });
+        const mass = heavy ? heavy.mass : 1000 + rnd() * 700;
+        const vol = 8 * hx * hy * hz;
+        world.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setDensity(mass / vol).setFriction(0.7).setRestitution(0.25), rb);
+        const veh = await loadVehicleModel(def, { paint: color, targetLength: heavy ? heavy.len : 4.3, groundY: -hy });
         if (disposed) return;
         veh.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
         scene.add(veh.group);
-        traffic.push({ body: rb, mesh: veh.group, value: Math.round(500 + mass * 0.6 + (def.id === 'hauler' ? 3000 : 0)), peak: 0, hit: false });
+        const value = heavy ? heavy.value : Math.round(500 + mass * 0.6);
+        traffic.push({ body: rb, mesh: veh.group, value, peak: 0, hit: false, sx: s.x, sy, sz: s.z, svz: s.vz, srot });
       }));
       if (disposed) return;
 
@@ -242,11 +263,10 @@ export function CrashMode() {
         player.setTranslation({ x: START_X, y: CAR.hy + 0.15, z: 0 }, true);
         player.setLinvel({ x: 0, y: 0, z: 0 }, true); player.setAngvel({ x: 0, y: 0, z: 0 }, true);
         player.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
-        spots.forEach((s, i) => {
-          const t = traffic[i]; if (!t) return;
-          t.body.setTranslation({ x: s.x, y: CAR.hy + 0.15, z: s.z }, true);
-          t.body.setLinvel({ x: 0, y: 0, z: s.vz }, true); t.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-          t.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+        traffic.forEach((t) => {
+          t.body.setTranslation({ x: t.sx, y: t.sy, z: t.sz }, true);
+          t.body.setLinvel({ x: 0, y: 0, z: t.svz }, true); t.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          t.body.setRotation(t.srot, true);
           t.peak = 0; t.hit = false;
         });
         pickups.forEach((p) => { p.taken = false; p.mesh.visible = true; });
@@ -355,17 +375,19 @@ export function CrashMode() {
           audio.impact(1.0, { glass: true, metal: true });
         }
 
-        // settle detection → tally
+        // settle detection → tally. Use the FASTEST still-moving body (not the sum
+        // of speeds) so a dense pile — or a couple of heavy buses creeping to a
+        // halt — still reads as "settled" instead of hanging on residual motion.
         if (impacted) {
-          let ke = Math.hypot(lv.x, lv.y, lv.z);
-          for (const t of traffic) { const v = t.body.linvel(); ke += Math.hypot(v.x, v.y, v.z); }
-          if (ke < 3.5) settleTimer += dt; else settleTimer = 0;
+          let maxSpd = Math.hypot(lv.x, lv.y, lv.z);
+          for (const t of traffic) { const v = t.body.linvel(); const s = Math.hypot(v.x, v.y, v.z); if (s > maxSpd) maxSpd = s; }
+          if (maxSpd < 2.2) settleTimer += dt; else settleTimer = 0;
           // Give the player a real window to aftertouch & crashbreaker before the
           // tally: wait until things are calm AND enough time has passed (or the
           // crashbreaker has already gone off and settled).
-          const ready = sinceImpact > 3.2 || (cbUsed && settleTimer > 0.8);
-          const forceEnd = sinceImpact > 6; // never hang, even if cars keep tumbling
-          if (((ready && settleTimer > 1.2) || forceEnd) && runPhase === 'crashing') {
+          const ready = sinceImpact > 3.0 || (cbUsed && settleTimer > 0.6);
+          const forceEnd = sinceImpact > 5; // never hang, even if cars keep tumbling
+          if (((ready && settleTimer > 1.0) || forceEnd) && runPhase === 'crashing') {
             const sc = score();
             const total = Math.round(sc.base * sc.mult + sc.cbBonus + sc.cash);
             runPhase = 'tally'; setPhase('tally');
@@ -424,7 +446,7 @@ export function CrashMode() {
           centroid.set(pt.x, 1, pt.z); let n = 1;
           for (const t of traffic) { if (t.hit) { const p = t.body.translation(); centroid.x += p.x; centroid.z += p.z; n++; } }
           centroid.multiplyScalar(1 / n); centroid.y = 1.5;
-          const want = new THREE.Vector3(centroid.x - 16, 12, 18);
+          const want = new THREE.Vector3(centroid.x - 21, 14, 23);
           camera.position.lerp(want, Math.min(1, frameDt * 1.6));
           const look = centroid.clone();
           if (shake > 0.001) { look.x += (Math.random() - 0.5) * shake; look.y += (Math.random() - 0.5) * shake; shake *= Math.pow(0.02, frameDt); }
