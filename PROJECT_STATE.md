@@ -15,7 +15,43 @@ real-time crash simulation (lazy-loaded chunk). No backend yet.
 
 ---
 
-## Current status: END OF SESSION 18
+## Current status: END OF SESSION 19
+
+**Session 19 — premium render pass + heavy jackpot traffic in Crash Mode.**
+Two threads, both driven by the user's reference images of clean low-poly
+production vehicles:
+
+1. **Studio-render look.** New `studioEnv.ts` builds a procedural photo-studio
+   PMREM env (softbox key + side strips + floor bounce), shared by the showroom
+   (`VehicleShowcase`) and the builder preview (`VehiclePreview3D`), with a soft
+   neutral gradient backdrop. Paint now covers **all** body materials on
+   flat-material models (not just the largest), so secondary panels/rockers match
+   the main shell — but **wheel-borne materials are excluded** (tracked via
+   `wheelMatUuids`) even when a rim/hub material is shared with a body trim
+   piece, so alloys keep their metal finish. Showroom camera frames by the
+   model's real bounding sphere so vans/buses sit fully in shot. Verified silver/
+   red flat cars, the atlas pickup, and the full-size bus all render clean.
+
+2. **Heavy jackpot traffic (Crash Mode).** Buses (`hauler`) + a van (`transit`)
+   now spawn **full-size** (11m / 5.6m) with their own larger colliders, high
+   mass, and jackpot values ($9,000 / $2,600), laid across the plow path so the
+   player T-bones the broadside and the pile slams into them. Fixes: per-car
+   spawn state (pos/vel/rot) replaces a latent `traffic[i] == spots[i]` bug in
+   reset; settle detection keys off the **fastest** still-moving body (not the
+   sum) so heavy piles don't hang the tally; carnage camera pulled back for
+   bus-sized wrecks. GOLD ($162k, 27 cars) now reliably reachable.
+
+**BLOCKED / next:** Wanted to add the Quaternius CC0 **ambulance + school bus**
+(same Public Transport pack as `hauler`/`transit`) as more emergency jackpot
+targets. The pack's Google Drive folder (`1GUIE138uPVNraiQEf33dIx9wENhttZ15`) is
+currently **"quota exceeded"** account-wide (temporary Drive cap, not code).
+File IDs captured for a later retry: Ambulance.obj `1A9_37xPkcN-Sq9anW7jPtrWfGbduVaqj`,
+SchoolBus.obj `1XD1hn755_0z0Vp1Xi2vHwavQC9Z_RDrp`, Taxi.obj `15Bz2kaNwEeytpFKboMDAVhwiYGtGVydH`
+(+ matching `.mtl`). Pipeline proven: gdown single-file → obj2gltf → drop in
+`public/models/vehicles/` → add HEAVY spec + spawn. OGA & poly.pizza block
+automated fetch.
+
+## Previous status: END OF SESSION 18
 
 **Session 18 — added a realistic pickup to complete the fleet.** The Realistic
 Car Pack had no pickup, so sourced **Vehicle_Pickup** from Quaternius' CC0
