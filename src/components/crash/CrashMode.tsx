@@ -29,10 +29,59 @@ const TRAFFIC_COLORS = ['#c0392b', '#2980b9', '#27ae60', '#e6a817', '#8e44ad', '
 const TRAFFIC_MODELS = ['aria', 'metro', 'vortex', 'interceptor', 'titan', 'transit'];
 // Heavy jackpot vehicles — full-size, massive, worth a fortune to wreck. Spawned
 // explicitly (not in the car rotation) as the big obstacles the pile smashes into.
-const HEAVY: Record<string, { len: number; hx: number; hy: number; hz: number; mass: number; value: number }> = {
+// `def` picks which GLB to load (defaults to the key); `paint`/`deco` turn a
+// stock model into a liveried service vehicle (yellow school bus, ambulance).
+type HeavySpec = {
+  len: number; hx: number; hy: number; hz: number; mass: number; value: number;
+  def?: string; paint?: string; deco?: 'ambulance' | 'schoolbus';
+};
+const HEAVY: Record<string, HeavySpec> = {
   hauler: { len: 4.8, hx: 2.4, hy: 0.95, hz: 0.98, mass: 3800, value: 4000 },
   transit: { len: 4.3, hx: 2.15, hy: 0.85, hz: 0.9, mass: 2600, value: 1800 },
+  schoolbus: { len: 5.0, hx: 2.5, hy: 1.05, hz: 1.0, mass: 4200, value: 6000, def: 'hauler', paint: '#f6c21c', deco: 'schoolbus' },
+  ambulance: { len: 4.6, hx: 2.3, hy: 1.0, hz: 0.95, mass: 3400, value: 7000, def: 'transit', paint: '#f1f4f7', deco: 'ambulance' },
 };
+// Bolt service-vehicle livery onto a painted stock model: an ambulance gets a
+// roof light bar + red belt stripe and cross; a school bus gets black rub rails
+// and a stop sign. Children are placed in the body's local frame (front +x,
+// width ±hz, roof +hy) so they ride along with the physics body.
+function decorateHeavy(group: THREE.Group, deco: 'ambulance' | 'schoolbus', hx: number, hy: number, hz: number) {
+  const add = (m: THREE.Object3D) => { m.castShadow = true; group.add(m); };
+  if (deco === 'ambulance') {
+    const red = new THREE.MeshStandardMaterial({ color: 0xd1302a, roughness: 0.5 });
+    for (const sz of [1, -1]) {
+      const z = sz * (hz + 0.012);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(hx * 1.9, 0.2, 0.03), red);
+      stripe.position.set(0, -hy * 0.05, z); add(stripe);
+      // bold red cross toward the front of each side, on a white patch for contrast
+      const patch = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.72, 0.02), new THREE.MeshStandardMaterial({ color: 0xf6f8fb, roughness: 0.5 }));
+      patch.position.set(hx * 0.46, hy * 0.5, z + sz * 0.008); add(patch);
+      const cv = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.6, 0.03), red); cv.position.set(hx * 0.46, hy * 0.5, z + sz * 0.02); add(cv);
+      const ch = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.18, 0.03), red); ch.position.set(hx * 0.46, hy * 0.5, z + sz * 0.02); add(ch);
+    }
+    // roof light bar: dark base with red + blue emissive lamps across the width
+    const base = new THREE.Mesh(new THREE.BoxGeometry(hx * 0.46, 0.1, hz * 1.7), new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.5 }));
+    base.position.set(0, hy + 0.06, 0); add(base);
+    const mkLamp = (col: number, zoff: number) => {
+      const l = new THREE.Mesh(new THREE.BoxGeometry(hx * 0.32, 0.13, hz * 0.72), new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 1.4, roughness: 0.3 }));
+      l.position.set(0, hy + 0.13, zoff); add(l);
+    };
+    mkLamp(0xff2a2a, hz * 0.45); mkLamp(0x2a6bff, -hz * 0.45);
+  } else {
+    const black = new THREE.MeshStandardMaterial({ color: 0x191919, roughness: 0.6 });
+    for (const sz of [1, -1]) {
+      const z = sz * (hz + 0.012);
+      for (const yy of [-hy * 0.12, hy * 0.42]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(hx * 1.94, 0.08, 0.03), black);
+        rail.position.set(0, yy, z); add(rail);
+      }
+    }
+    // red stop sign on the driver side
+    const stop = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.04, 8), new THREE.MeshStandardMaterial({ color: 0xc62828, roughness: 0.5 }));
+    stop.rotation.x = Math.PI / 2; stop.position.set(-hx * 0.35, hy * 0.15, hz + 0.04); add(stop);
+  }
+}
+
 const MEDALS = [
   { name: 'GOLD', min: 150000, color: '#ffce3a' },
   { name: 'SILVER', min: 80000, color: '#cdd6e0' },
@@ -151,17 +200,19 @@ export function CrashMode() {
       }
       // a few parked near the far side for the pile to build into
       for (let k = 0; k < 4; k++) spots.push({ x: 7 + (k % 2) * 2.4, z: -4 + k * 2.6, vz: 0 });
-      // Heavy jackpot targets: box trucks & a van parked ALONG the plow path (rot 0,
-      // long axis down the road) so the player rear-ends them and shoves them forward
-      // instead of flipping them broadside up into the camera. Each is worth a fortune.
-      spots.push({ x: 12, z: -1, vz: 0, model: 'hauler', rot: 0 });
+      // Heavy jackpot targets: a yellow school bus, an ambulance, a city bus and a
+      // van parked ALONG the plow path (rot 0, long axis down the road) so the player
+      // rear-ends them and shoves them forward instead of flipping them broadside up
+      // into the camera. Each is worth a fortune — the service vehicles most of all.
+      spots.push({ x: 12, z: -1, vz: 0, model: 'schoolbus', rot: 0 });
       spots.push({ x: 18, z: 2, vz: 0, model: 'hauler', rot: 0 });
-      spots.push({ x: 15, z: -4, vz: 0, model: 'transit', rot: 0 });
+      spots.push({ x: 15, z: -5, vz: 0, model: 'ambulance', rot: 0 });
+      spots.push({ x: 20, z: -2, vz: 0, model: 'transit', rot: 0 });
 
       await Promise.all(spots.map(async (s, i) => {
         const heavy = s.model ? HEAVY[s.model] : undefined;
-        const def = s.model ? vehicleById(s.model) : trafficDefs[i % trafficDefs.length];
-        const color = TRAFFIC_COLORS[i % TRAFFIC_COLORS.length];
+        const def = s.model ? vehicleById(heavy?.def ?? s.model) : trafficDefs[i % trafficDefs.length];
+        const color = heavy?.paint ?? TRAFFIC_COLORS[i % TRAFFIC_COLORS.length];
         const hx = heavy ? heavy.hx : CAR.hx, hy = heavy ? heavy.hy : CAR.hy, hz = heavy ? heavy.hz : CAR.hz;
         const sy = hy + 0.15;
         const srot = quatY(s.rot ?? 0);
@@ -176,6 +227,7 @@ export function CrashMode() {
         const veh = await loadVehicleModel(def, { paint: color, targetLength: heavy ? heavy.len : 4.3, groundY: -hy });
         if (disposed) return;
         veh.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+        if (heavy?.deco) decorateHeavy(veh.group, heavy.deco, hx, hy, hz);
         scene.add(veh.group);
         const value = heavy ? heavy.value : Math.round(500 + mass * 0.6);
         traffic.push({ body: rb, mesh: veh.group, value, peak: 0, hit: false, sx: s.x, sy, sz: s.z, svz: s.vz, srot });
