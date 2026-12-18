@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { initRapier } from '../../game/sim/crashSim';
+import { buildCity } from './cityScene';
 import { loadVehicleModel, type LoadedVehicle } from '../vehicle/vehicleModel3d';
 import { vehicleForChassis, vehicleById } from '../../game/vehicles/vehicleAssets';
 import { deriveStats } from '../../game/vehicle/deriveStats';
@@ -74,16 +75,16 @@ export function CrashMode() {
       if (disposed) return;
       audio.unlock();
 
-      // ---------- Three scene ----------
+      // ---------- Three scene (daytime downtown) ----------
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color('#141b26');
-      scene.fog = new THREE.Fog('#141b26', 60, 160);
-      const camera = new THREE.PerspectiveCamera(50, mount.clientWidth / mount.clientHeight, 0.1, 400);
+      scene.background = new THREE.Color('#c4ccd4');
+      scene.fog = new THREE.Fog('#c4ccd4', 120, 320);
+      const camera = new THREE.PerspectiveCamera(50, mount.clientWidth / mount.clientHeight, 0.1, 600);
       const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
       renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
       renderer.setSize(mount.clientWidth, mount.clientHeight);
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.0;
+      renderer.toneMappingExposure = 1.05;
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       mount.appendChild(renderer.domElement);
@@ -91,13 +92,13 @@ export function CrashMode() {
       const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
       scene.environment = envRT.texture;
 
-      scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x1a2230, 1.0));
-      const sun = new THREE.DirectionalLight(0xffffff, 2.0);
-      sun.position.set(-20, 40, 18);
+      scene.add(new THREE.HemisphereLight(0xeaf1fb, 0x9aa0a8, 1.1));
+      const sun = new THREE.DirectionalLight(0xfff6e8, 2.1);
+      sun.position.set(-26, 46, 20);
       sun.castShadow = true;
       sun.shadow.mapSize.set(2048, 2048);
-      sun.shadow.camera.near = 1; sun.shadow.camera.far = 140;
-      sun.shadow.camera.left = -40; sun.shadow.camera.right = 40; sun.shadow.camera.top = 40; sun.shadow.camera.bottom = -40;
+      sun.shadow.camera.near = 1; sun.shadow.camera.far = 170;
+      sun.shadow.camera.left = -55; sun.shadow.camera.right = 55; sun.shadow.camera.top = 55; sun.shadow.camera.bottom = -55;
       sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
       scene.add(sun);
 
@@ -105,32 +106,8 @@ export function CrashMode() {
       const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
       const eq = new RAPIER.EventQueue(true);
 
-      // Ground
-      const groundMat = new THREE.MeshStandardMaterial({ color: 0x20262e, roughness: 0.96, metalness: 0 });
-      const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), groundMat);
-      ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
-      world.createCollider(RAPIER.ColliderDesc.cuboid(200, 0.5, 200).setTranslation(0, -0.5, 0).setFriction(0.9));
-
-      // Roads (asphalt strips crossing at origin) + lane dashes
-      const road = new THREE.MeshStandardMaterial({ color: 0x33373d, roughness: 0.85, metalness: 0 });
-      const rx = new THREE.Mesh(new THREE.PlaneGeometry(200, 16), road); rx.rotation.x = -Math.PI / 2; rx.position.y = 0.01; scene.add(rx);
-      const rz = new THREE.Mesh(new THREE.PlaneGeometry(16, 200), road); rz.rotation.x = -Math.PI / 2; rz.position.y = 0.011; scene.add(rz);
-      const dashMat = new THREE.MeshStandardMaterial({ color: 0xd8c24a, roughness: 0.6 });
-      for (let i = -90; i <= 90; i += 8) {
-        if (Math.abs(i) < 10) continue;
-        const d1 = new THREE.Mesh(new THREE.PlaneGeometry(4, 0.4), dashMat); d1.rotation.x = -Math.PI / 2; d1.position.set(i, 0.02, 0); scene.add(d1);
-        const d2 = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 4), dashMat); d2.rotation.x = -Math.PI / 2; d2.position.set(0, 0.02, i); scene.add(d2);
-      }
-
-      // Corner buildings (framing + containment)
-      const bColors = [0x3a4654, 0x4a3f4f, 0x394b43, 0x50463a];
-      const corners: [number, number][] = [[-26, -26], [26, -26], [-26, 26], [26, 26]];
-      corners.forEach(([cx, cz], i) => {
-        const h = 14 + (i % 3) * 8;
-        const bm = new THREE.Mesh(new THREE.BoxGeometry(22, h, 22), new THREE.MeshStandardMaterial({ color: bColors[i], roughness: 0.8, metalness: 0.1 }));
-        bm.position.set(cx, h / 2, cz); bm.castShadow = true; bm.receiveShadow = true; scene.add(bm);
-        world.createCollider(RAPIER.ColliderDesc.cuboid(11, h / 2, 11).setTranslation(cx, h / 2, cz));
-      });
+      // ---------- City: ground, roads/markings, sidewalks, buildings, dressing ----------
+      buildCity(scene, world);
 
       // ---------- Vehicles ----------
       const CAR = { hx: 2.15, hy: 0.6, hz: 0.95 }; // half extents (~4.3 x 1.2 x 1.9)
@@ -230,6 +207,7 @@ export function CrashMode() {
       let launchPeak = 0;
       let impacted = false;
       let sinceImpact = 0;
+      let impactClock = 0; // performance.now() at first impact — real-time tally backstop
       let cbMeter = 0;         // 0..1
       let cbUsed = false;
       let timeScale = 1;
@@ -300,7 +278,7 @@ export function CrashMode() {
           launchPeak = Math.max(launchPeak, speed);
           const pt = player.translation();
           if (pt.x > -8 && (speed < launchPeak * 0.82 || Math.abs(lv.z) > 4)) {
-            impacted = true; sinceImpact = 0; runPhase = 'crashing'; setPhase('crashing');
+            impacted = true; sinceImpact = 0; impactClock = performance.now(); runPhase = 'crashing'; setPhase('crashing');
             timeScale = 0.16; shake = 1.0;
             audio.impact(0.9, { glass: true, metal: true });
           }
@@ -386,7 +364,10 @@ export function CrashMode() {
           // tally: wait until things are calm AND enough time has passed (or the
           // crashbreaker has already gone off and settled).
           const ready = sinceImpact > 3.0 || (cbUsed && settleTimer > 0.6);
-          const forceEnd = sinceImpact > 5; // never hang, even if cars keep tumbling
+          // Backstop in BOTH sim-time and wall-clock: slow-mo stretches sim-time,
+          // so cap real elapsed since impact too, or the tally can feel like it hangs.
+          const realElapsed = (performance.now() - impactClock) / 1000;
+          const forceEnd = sinceImpact > 5 || realElapsed > (cbUsed ? 12 : 9);
           if (((ready && settleTimer > 1.0) || forceEnd) && runPhase === 'crashing') {
             const sc = score();
             const total = Math.round(sc.base * sc.mult + sc.cbBonus + sc.cash);
@@ -442,11 +423,14 @@ export function CrashMode() {
           camera.position.lerp(want, Math.min(1, frameDt * 3));
           camera.lookAt(pt.x + 8, 1.2, 0);
         } else {
-          // frame the carnage centroid
+          // frame the carnage centroid — but keep the camera trailing on the -x
+          // approach inside the road corridor (|z| small) so it never clips into a
+          // corner building when the pile drifts toward one.
           centroid.set(pt.x, 1, pt.z); let n = 1;
           for (const t of traffic) { if (t.hit) { const p = t.body.translation(); centroid.x += p.x; centroid.z += p.z; n++; } }
           centroid.multiplyScalar(1 / n); centroid.y = 1.5;
-          const want = new THREE.Vector3(centroid.x - 21, 14, 23);
+          const camZ = Math.max(-11, Math.min(11, centroid.z * 0.35 + 10));
+          const want = new THREE.Vector3(centroid.x - 24, 15.5, camZ);
           camera.position.lerp(want, Math.min(1, frameDt * 1.6));
           const look = centroid.clone();
           if (shake > 0.001) { look.x += (Math.random() - 0.5) * shake; look.y += (Math.random() - 0.5) * shake; shake *= Math.pow(0.02, frameDt); }
