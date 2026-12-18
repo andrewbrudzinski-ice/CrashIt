@@ -36,10 +36,10 @@ type HeavySpec = {
   def?: string; paint?: string; deco?: 'ambulance' | 'schoolbus';
 };
 const HEAVY: Record<string, HeavySpec> = {
-  hauler: { len: 2.4, hx: 1.2, hy: 0.48, hz: 0.49, mass: 1900, value: 4000 },
-  transit: { len: 2.15, hx: 1.08, hy: 0.43, hz: 0.45, mass: 1300, value: 1800 },
-  schoolbus: { len: 2.5, hx: 1.25, hy: 0.53, hz: 0.5, mass: 2100, value: 6000, def: 'hauler', paint: '#f6c21c', deco: 'schoolbus' },
-  ambulance: { len: 2.3, hx: 1.15, hy: 0.5, hz: 0.48, mass: 1700, value: 7000, def: 'transit', paint: '#f1f4f7', deco: 'ambulance' },
+  hauler: { len: 2.52, hx: 1.26, hy: 0.5, hz: 0.51, mass: 2000, value: 4000 },
+  transit: { len: 2.26, hx: 1.13, hy: 0.45, hz: 0.47, mass: 1400, value: 1800 },
+  schoolbus: { len: 2.63, hx: 1.31, hy: 0.56, hz: 0.53, mass: 2200, value: 6000, def: 'hauler', paint: '#f6c21c', deco: 'schoolbus' },
+  ambulance: { len: 2.42, hx: 1.21, hy: 0.52, hz: 0.5, mass: 1800, value: 7000, def: 'transit', paint: '#f1f4f7', deco: 'ambulance' },
 };
 // Bolt service-vehicle livery onto a painted stock model: an ambulance gets a
 // roof light bar + red belt stripe and cross; a school bus gets black rub rails
