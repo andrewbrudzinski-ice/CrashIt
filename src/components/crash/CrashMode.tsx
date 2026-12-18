@@ -5,8 +5,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { initRapier } from '../../game/sim/crashSim';
 import { buildCity } from './cityScene';
 import { loadVehicleModel, type LoadedVehicle } from '../vehicle/vehicleModel3d';
-import { vehicleForChassis, vehicleById } from '../../game/vehicles/vehicleAssets';
-import { deriveStats } from '../../game/vehicle/deriveStats';
+import { vehicleById } from '../../game/vehicles/vehicleAssets';
+import { CRASH_CARS, UPGRADES, crashCarById, crashCarStats, normalizeUpgrades, nextUpgradeCost } from '../../game/crash/crashGarage';
 import { audio } from '../../game/audio/audio';
 import { useGame } from '../../state/store';
 import './crashMode.css';
@@ -99,14 +99,30 @@ interface Pickup { mesh: THREE.Group; pos: THREE.Vector3; kind: 'mult' | 'cash';
 export function CrashMode() {
   const close = useGame((s) => s.setCrashModeOpen);
   const earnCredits = useGame((s) => s.earnCredits);
-  const activeId = useGame((s) => s.activeBuildId);
-  const build = useGame((s) => s.builds.find((b) => b.id === activeId));
+  const credits = useGame((s) => s.credits);
+  const activeCrashCar = useGame((s) => s.activeCrashCar);
+  const ownedCars = useGame((s) => s.crashCars);
+  const crashUpgradesMap = useGame((s) => s.crashUpgrades);
+  const buyCrashCar = useGame((s) => s.buyCrashCar);
+  const selectCrashCar = useGame((s) => s.selectCrashCar);
+  const buyCrashUpgrade = useGame((s) => s.buyCrashUpgrade);
+
+  // Active crash car + its resolved, upgrade-adjusted stats. The live sim reads
+  // `statsRef` so buying upgrades on the ready screen takes effect on the next
+  // launch/reset WITHOUT reloading the 3D model; only switching the car itself
+  // (which changes the GLB) re-inits the scene (effect keyed on `car.id`).
+  const car = crashCarById(activeCrashCar) ?? CRASH_CARS[0];
+  const ups = normalizeUpgrades(crashUpgradesMap[car.id]);
+  const ccStats = crashCarStats(car, ups);
+  const statsRef = useRef(ccStats);
+  statsRef.current = ccStats;
+  const [garageTab, setGarageTab] = useState<'upgrade' | 'shop'>('upgrade');
 
   const mountRef = useRef<HTMLDivElement>(null);
   const flashRef = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<Phase>('loading');
   const [hud, setHud] = useState({ damage: 0, cars: 0, mult: 1, cb: 0, cbReady: false });
-  const [tally, setTally] = useState<{ base: number; mult: number; cbBonus: number; total: number; cars: number } | null>(null);
+  const [tally, setTally] = useState<{ base: number; mult: number; cbBonus: number; total: number; cars: number; credits: number } | null>(null);
 
   // input refs read by the physics loop
   const inp = useRef({ launch: false, steer: 0, detonate: false, restart: 0 });
@@ -114,7 +130,7 @@ export function CrashMode() {
   const launch = useCallback(() => { inp.current.launch = true; }, []);
 
   useEffect(() => {
-    if (!build) return;
+    if (!car) return;
     let disposed = false;
     const mount = mountRef.current!;
     const cleanup: (() => void)[] = [];
@@ -164,22 +180,31 @@ export function CrashMode() {
       const destructibles = buildCity(scene, world, dusk);
 
       // ---------- Vehicles ----------
-      const CAR = { hx: 2.15, hy: 0.6, hz: 0.95 }; // half extents (~4.3 x 1.2 x 1.9)
-      const stats = deriveStats(build);
-      const playerLen = Math.max(3.6, Math.min(5.4, stats.length));
-      const playerMass = Math.max(900, Math.min(2600, stats.mass));
+      // Player car + collider come from the active Crash Garage car; the collider
+      // half-extents scale with the car's length so a long bus reads as a long
+      // box in the sim (not a sedan-sized hitbox). Mass is applied from statsRef
+      // (upgrade-adjusted) at init and re-applied on each launch/reset.
+      const playerLen = Math.max(3.4, Math.min(6.8, car.length));
+      const CAR = { hx: playerLen / 2, hy: 0.6, hz: Math.min(1.35, 0.95 * (playerLen / 4.3)) };
 
-      // player body: starts on the -x approach, aimed +x
-      const START_X = -46;
+      // player body: starts well back on the -x approach, aimed +x, for a long run-up
+      const START_X = -70;
       const pDesc = RAPIER.RigidBodyDesc.dynamic().setTranslation(START_X, CAR.hy + 0.15, 0)
         .setLinearDamping(0.12).setAngularDamping(0.4).setCcdEnabled(true);
       const player = world.createRigidBody(pDesc);
       const pvol = 8 * CAR.hx * CAR.hy * CAR.hz;
-      world.createCollider(RAPIER.ColliderDesc.cuboid(CAR.hx, CAR.hy, CAR.hz).setDensity(playerMass / pvol).setFriction(0.7).setRestitution(0.2)
+      const pCollider = world.createCollider(RAPIER.ColliderDesc.cuboid(CAR.hx, CAR.hy, CAR.hz)
+        .setDensity(statsRef.current.mass / pvol).setFriction(0.7).setRestitution(0.2)
         .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), player);
+      // Re-apply the (possibly just-upgraded) ram weight to the collider.
+      const applyPlayerMass = () => {
+        pCollider.setDensity(Math.max(400, statsRef.current.mass) / pvol);
+        player.recomputeMassPropertiesFromColliders();
+      };
+      applyPlayerMass();
 
-      const pDef = vehicleForChassis(build.parts.chassis);
-      const playerVeh = await loadVehicleModel(pDef, { paint: build.color, targetLength: playerLen, groundY: -CAR.hy });
+      const pDef = vehicleById(car.model);
+      const playerVeh = await loadVehicleModel(pDef, { paint: car.paint, targetLength: playerLen, groundY: -CAR.hy });
       if (disposed) { renderer.dispose(); return; }
       playerVeh.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
       scene.add(playerVeh.group);
@@ -356,7 +381,8 @@ export function CrashMode() {
           if (d.spray) { d.spray.visible = false; d.sprayed = false; }
         });
         pickups.forEach((p) => { p.taken = false; p.mesh.visible = true; });
-        playerVeh.setPaint(build.color);
+        playerVeh.setPaint(car.paint);
+        applyPlayerMass(); // pick up any Ram Weight upgrade bought between runs
         launchPeak = 0; impacted = false; sinceImpact = 0; cbMeter = 0; cbUsed = false; timeScale = 1; shake = 0; settleTimer = 0;
         shockT = -1; cbBonus = 0; multFromPickups = 1; cashBonus = 0;
         runPhase = 'ready'; setPhase('ready'); setTally(null);
@@ -380,8 +406,9 @@ export function CrashMode() {
         const lv = player.linvel();
         const speed = Math.hypot(lv.x, lv.y, lv.z);
         if (runPhase === 'launch' && !impacted) {
-          const target = 58; // m/s launch speed
-          if (speed < target) player.applyImpulse({ x: (target - speed) * player.mass() * 0.06, y: 0, z: 0 }, true);
+          const target = statsRef.current.launchSpeed; // m/s launch speed (car + Launch upgrade)
+          // Slightly gentler pull so the car visibly builds speed over the long run-up.
+          if (speed < target) player.applyImpulse({ x: (target - speed) * player.mass() * 0.05, y: 0, z: 0 }, true);
           player.applyImpulse({ x: 0, y: 0, z: -inp.current.steer * player.mass() * 0.03 }, true);
           launchPeak = Math.max(launchPeak, speed);
           const pt = player.translation();
@@ -399,6 +426,10 @@ export function CrashMode() {
             player.applyImpulse({ x: 0, y: 0, z: -inp.current.steer * player.mass() * 0.05 }, true);
             if (inp.current.steer !== 0) player.applyImpulse({ x: player.mass() * 0.012, y: 0, z: 0 }, true);
           }
+          // Armor plows the wreck deeper into the pile — a sustained forward shove
+          // scaled by the Armor upgrade keeps momentum through the carnage.
+          const armor = statsRef.current.armor;
+          if (armor > 0 && speed > 1.2) player.applyImpulse({ x: player.mass() * 0.035 * armor, y: 0, z: 0 }, true);
         }
 
         world.step(eq);
@@ -438,7 +469,9 @@ export function CrashMode() {
         if (inp.current.detonate && cbMeter >= 1 && !cbUsed && impacted) {
           cbUsed = true; inp.current.detonate = false;
           const pt = player.translation();
-          const R = 22;
+          const cbPower = statsRef.current.cbPower; // Crashbreaker upgrade: 1.0 .. 2.0
+          const R = 22 * cbPower;
+          const push = 5 * cbPower;
           const hit = (rb: RAPIER.RigidBody) => {
             const p = rb.translation();
             const dx = p.x - pt.x, dz = p.z - pt.z; const d = Math.hypot(dx, dz);
@@ -448,9 +481,9 @@ export function CrashMode() {
             // Heavy vehicles get shoved but barely lofted — keeps the big box trucks
             // grounded and tumbling in place instead of rocketing up into the camera.
             const heavy = heavyHandles.has(rb.handle);
-            const up = heavy ? 1.3 : 4.2;
+            const up = (heavy ? 1.3 : 4.2) * cbPower;
             const spin = heavy ? 0.5 : 1.2;
-            rb.applyImpulse({ x: (dx / (d || 1)) * f * m * 5, y: f * m * up, z: (dz / (d || 1)) * f * m * 5 }, true);
+            rb.applyImpulse({ x: (dx / (d || 1)) * f * m * push, y: f * m * up, z: (dz / (d || 1)) * f * m * push }, true);
             rb.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * spin, y: (Math.random() - 0.5) * m * spin, z: (Math.random() - 0.5) * m * spin }, true);
             // Bump damping so the blast settles instead of bouncing forever.
             rb.setLinearDamping(0.7); rb.setAngularDamping(1.1);
@@ -484,9 +517,10 @@ export function CrashMode() {
           if (((ready && settleTimer > 1.0) || forceEnd) && runPhase === 'crashing') {
             const sc = score();
             const total = Math.round(sc.base * sc.mult + sc.cbBonus + sc.cash);
+            const creditsEarned = Math.max(0, Math.floor((total / CREDIT_DIV) * statsRef.current.valueMult));
             runPhase = 'tally'; setPhase('tally');
-            setTally({ base: sc.base, mult: sc.mult, cbBonus: sc.cbBonus + sc.cash, total, cars: sc.cars });
-            earnCredits(Math.max(0, Math.floor(total / CREDIT_DIV)));
+            setTally({ base: sc.base, mult: sc.mult, cbBonus: sc.cbBonus + sc.cash, total, cars: sc.cars, credits: creditsEarned });
+            earnCredits(creditsEarned);
             audio.stopAmbient();
           }
         }
@@ -499,6 +533,7 @@ export function CrashMode() {
 
         if (inp.current.restart !== lastRestart) { lastRestart = inp.current.restart; resetRun(); }
         if (runPhase === 'ready' && inp.current.launch) {
+          applyPlayerMass(); // apply upgrades bought on the garage screen
           runPhase = 'launch'; setPhase('launch'); audio.startAmbient(false);
         }
 
@@ -581,16 +616,10 @@ export function CrashMode() {
     })();
 
     return () => { disposed = true; cleanup.forEach((f) => f()); };
+    // Re-init only when the CAR changes (new GLB/length); upgrades are read live
+    // from statsRef and need no scene rebuild.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [build?.id]);
-
-  if (!build) {
-    return (
-      <div className="cm-root">
-        <div className="cm-empty">No active vehicle. Build or select one first.<button className="btn btn-primary" onClick={() => close(false)}>Close</button></div>
-      </div>
-    );
-  }
+  }, [car.id]);
 
   return (
     <div className="cm-root">
@@ -613,9 +642,80 @@ export function CrashMode() {
       )}
 
       {phase === 'ready' && (
-        <div className="cm-launch">
-          <div className="cm-launch-hint">Smash into the junction. Cause maximum carnage.</div>
-          <button className="cm-launch-btn" onClick={launch}>LAUNCH ▶</button>
+        <div className="cm-garage">
+          <div className="cm-garage-head">
+            <div className="cm-garage-car-name">{car.name}</div>
+            <div className="cm-garage-credits">◈ {credits.toLocaleString('en-US')}</div>
+          </div>
+          <div className="cm-garage-car">
+            <div className="cm-garage-car-blurb">{car.blurb}</div>
+            <div className="cm-stat-chips">
+              <div className="cm-chip"><span className="cm-chip-k">LAUNCH</span><span className="cm-chip-v">{Math.round(ccStats.launchSpeed)} m/s</span></div>
+              <div className="cm-chip"><span className="cm-chip-k">WEIGHT</span><span className="cm-chip-v">{Math.round(ccStats.mass).toLocaleString('en-US')} kg</span></div>
+              <div className="cm-chip"><span className="cm-chip-k">ARMOR</span><span className="cm-chip-v">+{Math.round(ccStats.armor * 100)}%</span></div>
+              <div className="cm-chip"><span className="cm-chip-k">BLAST</span><span className="cm-chip-v">×{ccStats.cbPower.toFixed(1)}</span></div>
+              <div className="cm-chip"><span className="cm-chip-k">PAYOUT</span><span className="cm-chip-v">×{ccStats.valueMult.toFixed(2)}</span></div>
+            </div>
+          </div>
+
+          <div className="cm-garage-tabs">
+            <button className={`cm-tab${garageTab === 'upgrade' ? ' active' : ''}`} onClick={() => setGarageTab('upgrade')}>Upgrade</button>
+            <button className={`cm-tab${garageTab === 'shop' ? ' active' : ''}`} onClick={() => setGarageTab('shop')}>Shop</button>
+          </div>
+
+          <div className="cm-garage-scroll">
+            {garageTab === 'upgrade' ? (
+              <div className="cm-upgrades">
+                {UPGRADES.map((u) => {
+                  const lvl = ups[u.key];
+                  const cost = nextUpgradeCost(u.key, lvl);
+                  const maxed = cost == null;
+                  const afford = cost != null && credits >= cost;
+                  return (
+                    <div className="cm-upg-row" key={u.key}>
+                      <div className="cm-upg-info">
+                        <div className="cm-upg-name">{u.name}</div>
+                        <div className="cm-upg-desc">{u.desc}</div>
+                        <div className="cm-upg-pips">
+                          {Array.from({ length: u.max }).map((_, i) => <span key={i} className={`cm-pip${i < lvl ? ' filled' : ''}`} />)}
+                        </div>
+                      </div>
+                      <button className={`cm-upg-buy${maxed ? ' maxed' : ''}`} disabled={maxed || !afford} onClick={() => buyCrashUpgrade(car.id, u.key)}>
+                        {maxed ? 'MAX' : `◈ ${cost!.toLocaleString('en-US')}`}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="cm-shop">
+                {CRASH_CARS.map((c) => {
+                  const owned = ownedCars.includes(c.id);
+                  const active = c.id === car.id;
+                  const afford = credits >= c.price;
+                  return (
+                    <div className={`cm-shop-row${active ? ' active' : owned ? ' owned' : ' locked'}`} key={c.id}>
+                      <div className="cm-shop-info">
+                        <div className="cm-shop-name">{c.name}</div>
+                        <div className="cm-shop-blurb">{c.blurb}</div>
+                        <div className="cm-shop-stats">{c.baseLaunch} m/s · {c.baseMass.toLocaleString('en-US')} kg · ×{c.baseValueMult.toFixed(1)} payout</div>
+                      </div>
+                      <div className="cm-shop-action">
+                        {!owned && <div className="cm-shop-price">◈ {c.price.toLocaleString('en-US')}</div>}
+                        {active
+                          ? <button className="cm-shop-buy active" disabled>ACTIVE</button>
+                          : owned
+                            ? <button className="cm-shop-buy select" onClick={() => selectCrashCar(c.id)}>SELECT</button>
+                            : <button className="cm-shop-buy" disabled={!afford} onClick={() => buyCrashCar(c.id)}>BUY</button>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <button className="cm-garage-launch" onClick={launch}>LAUNCH ▶</button>
         </div>
       )}
 
@@ -647,7 +747,7 @@ export function CrashMode() {
                 <div><span>Pile-up multiplier</span><span>×{tally.mult.toFixed(2)}</span></div>
                 <div><span>Crashbreaker & pickups</span><span>+${tally.cbBonus.toLocaleString('en-US')}</span></div>
                 <div className="cm-tally-cars"><span>Vehicles wrecked</span><span>{tally.cars}</span></div>
-                <div className="cm-tally-credits"><span>Credits earned</span><span>◈ {Math.floor(tally.total / CREDIT_DIV).toLocaleString('en-US')}</span></div>
+                <div className="cm-tally-credits"><span>Credits earned</span><span>◈ {tally.credits.toLocaleString('en-US')}</span></div>
               </div>
               <div className="cm-tally-actions">
                 <button className="btn btn-ghost" onClick={() => close(false)}>Done</button>

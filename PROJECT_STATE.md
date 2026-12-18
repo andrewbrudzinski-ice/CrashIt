@@ -17,6 +17,34 @@ real-time crash simulation (lazy-loaded chunk). No backend yet.
 
 ## Current status: END OF SESSION 19
 
+**Session 19 (cont.) — Crash Garage economy loop (further-back launch, upgrades, car shop).**
+Reworked Crash Mode into a self-contained "crash for cash" progression (Earn to
+Die / Hill Climb Racing style), separate from the deep engineering builder:
+- **New module `src/game/crash/crashGarage.ts`** — the arcade car catalog +
+  upgrade system. `CRASH_CARS` is 8 cars ordered by price (Street Beater free →
+  Demolition Rig 120k), each gradually better (base launch / mass / value mult),
+  mapping to existing GLBs. `UPGRADES` = 5 leveled tracks (Launch, Ram Weight,
+  Armor, Crashbreaker, Payout), 5 levels each, escalating cost. `crashCarStats()`
+  resolves a car + its levels into sim-ready stats.
+- **Store slice** (`crashCars`, `activeCrashCar`, `crashUpgrades` + `buyCrashCar`,
+  `selectCrashCar`, `buyCrashUpgrade`), persisted in `crashit.v1`, reset by
+  `resetProgress`. First car owned by default; new fields default via persist merge.
+- **CrashMode** now drives the player car from the active crash car, not the
+  engineering build: model/paint/length from the car (collider half-extents scale
+  with length so a bus reads as a long box), mass/launch/armor/crashbreaker/payout
+  read **live from `statsRef`** so upgrades apply on the next launch without a GLB
+  reload (scene re-inits only when the *car* changes). Launch speed = car + Launch
+  upgrade; Armor adds a sustained forward plow through the pile; Crashbreaker
+  scales blast radius + force; Payout multiplies credits earned (shown in tally).
+- **Further-back launch**: `START_X` −46 → −70 with a gentler launch pull so the
+  car visibly builds speed over the long run-up before the junction.
+- **Pre-launch garage panel** (`phase === 'ready'`): a mobile bottom drawer with
+  the active car hero + stat chips, Upgrade/Shop tabs, leveled upgrade rows (pips
+  + cost), a price-ordered shop (BUY / SELECT / ACTIVE), and a pinned LAUNCH. New
+  `.cm-garage*` styles appended to `crashMode.css`. Verified: garage renders, shop
+  states correct, longer run-up lands a 20+ car pile-up (×3.4–3.6, $58k–$85k).
+  (Built with a swarm: store slice + CSS done by parallel forks, integration here.)
+
 **Session 19 (cont.) — right-sized heavies, destructible props, dusk variant.**
 Three Crash Mode passes on top of the city intersection:
 - **Heavy traffic right-sized.** Buses/box-trucks were dominating the frame —

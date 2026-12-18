@@ -11,6 +11,7 @@ import {
 import type { ScenarioConfig } from '../game/scenarios/scenarios';
 import type { CrashResult } from '../game/crash/crashModel';
 import { STARTING_CREDITS } from '../game/economy/payout';
+import { type CarUpgrades, type UpgradeKey, crashCarById, nextUpgradeCost, normalizeUpgrades } from '../game/crash/crashGarage';
 
 export type Screen = 'garage' | 'builder' | 'test' | 'lab' | 'challenges';
 
@@ -52,6 +53,12 @@ interface GameState {
   credits: number;
   /** Part ids unlocked beyond the default `startUnlocked` set. */
   unlockedParts: string[];
+  /** Crash Garage: owned car ids. */
+  crashCars: string[];
+  /** Crash Garage: currently selected car id. */
+  activeCrashCar: string;
+  /** Crash Garage: per-car upgrade levels. */
+  crashUpgrades: Record<string, CarUpgrades>;
   /** challengeId → best result. */
   challengeProgress: Record<string, ChallengeRecord>;
   /** The challenge currently being attempted (locks scenario, adds goals). */
@@ -79,6 +86,12 @@ interface GameState {
   earnCredits: (amount: number) => void;
   /** Unlock a part by paying its cost in credits. Returns true on success. */
   buyPart: (partId: string) => boolean;
+  /** Crash Garage: buy (or re-select) a crash car. Returns true on success. */
+  buyCrashCar: (id: string) => boolean;
+  /** Crash Garage: select an already-owned crash car. */
+  selectCrashCar: (id: string) => void;
+  /** Crash Garage: buy the next level of an upgrade track. Returns true on success. */
+  buyCrashUpgrade: (carId: string, key: UpgradeKey) => boolean;
 
   // --- crash history / replay / sharing ---
   recordCrash: (build: VehicleBuild, config: ScenarioConfig, result: CrashResult, payout: number) => void;
@@ -125,6 +138,9 @@ export const useGame = create<GameState>()(
       settings: { muted: false, sandbox: false, reduceMotion: false },
       credits: STARTING_CREDITS,
       unlockedParts: [],
+      crashCars: ['beater'],
+      activeCrashCar: 'beater',
+      crashUpgrades: {},
       challengeProgress: {},
       activeChallengeId: null,
       crashHistory: [],
@@ -182,6 +198,35 @@ export const useGame = create<GameState>()(
         set((s) => ({
           credits: s.credits - part.cost,
           unlockedParts: s.unlockedParts.includes(partId) ? s.unlockedParts : [...s.unlockedParts, partId],
+        }));
+        return true;
+      },
+
+      buyCrashCar: (id) => {
+        const car = crashCarById(id);
+        if (!car) return false;
+        if (get().crashCars.includes(id)) { set({ activeCrashCar: id }); return true; }
+        if (get().credits < car.price) return false;
+        set((s) => ({
+          credits: s.credits - car.price,
+          crashCars: s.crashCars.includes(id) ? s.crashCars : [...s.crashCars, id],
+          activeCrashCar: id,
+        }));
+        return true;
+      },
+
+      selectCrashCar: (id) => {
+        if (get().crashCars.includes(id)) set({ activeCrashCar: id });
+      },
+
+      buyCrashUpgrade: (carId, key) => {
+        const cur = normalizeUpgrades(get().crashUpgrades[carId]);
+        const cost = nextUpgradeCost(key, cur[key]);
+        if (cost == null) return false; // maxed
+        if (get().credits < cost) return false;
+        set((s) => ({
+          credits: s.credits - cost,
+          crashUpgrades: { ...s.crashUpgrades, [carId]: { ...cur, [key]: cur[key] + 1 } },
         }));
         return true;
       },
@@ -299,6 +344,9 @@ export const useGame = create<GameState>()(
           unlockedParts: [],
           crashHistory: [],
           credits: STARTING_CREDITS,
+          crashCars: ['beater'],
+          activeCrashCar: 'beater',
+          crashUpgrades: {},
           activeChallengeId: null,
           replay: null,
         }),
@@ -314,6 +362,9 @@ export const useGame = create<GameState>()(
         settings: st.settings,
         credits: st.credits,
         unlockedParts: st.unlockedParts,
+        crashCars: st.crashCars,
+        activeCrashCar: st.activeCrashCar,
+        crashUpgrades: st.crashUpgrades,
         challengeProgress: st.challengeProgress,
         crashHistory: st.crashHistory,
       }),
