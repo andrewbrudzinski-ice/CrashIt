@@ -96,8 +96,12 @@ export async function loadVehicleModel(def: VehicleDef, opts: LoadOpts): Promise
   const group = new THREE.Group();
   group.add(inner);
 
-  // ---- Materials: clone once per source material, upgrade to PBR, classify. ----
+  // ---- Materials: upgrade to automotive PBR. Body panels get a real
+  //      clear-coat car-paint layer, glass gets a glossy dark tint, tyres stay
+  //      matte rubber. Classify by colour/name (not by mesh) so it works for
+  //      both flat-material and single-atlas source models. ----
   const matClones = new Map<string, THREE.MeshStandardMaterial>();
+  const matKind = new Map<string, 'body' | 'glass' | 'light' | 'tire'>();
   const areaByMat = new Map<string, number>();
   const bodyMeshByMat = new Map<string, { mesh: THREE.Mesh; area: number }>();
   const bodyMeshes: THREE.Mesh[] = [];
@@ -109,6 +113,16 @@ export async function loadVehicleModel(def: VehicleDef, opts: LoadOpts): Promise
     while (p) { if (wheelRoots.has(p)) return true; p = p.parent; }
     return false;
   };
+  const isTireMat = (src: THREE.MeshStandardMaterial) =>
+    Math.max(src.color.r, src.color.g, src.color.b) < 0.06 || /tyre|tire|rubber|black|wheel/i.test(src.name);
+
+  const makeBody = (src: THREE.MeshStandardMaterial) => {
+    const pm = new THREE.MeshPhysicalMaterial();
+    pm.color.copy(src.color); if (src.map) pm.map = src.map; pm.name = src.name;
+    pm.metalness = 0.25; pm.roughness = 0.4;
+    pm.clearcoat = 1.0; pm.clearcoatRoughness = 0.07; pm.envMapIntensity = 1.3;
+    return pm;
+  };
 
   inner.traverse((o) => {
     const mesh = o as THREE.Mesh;
@@ -117,26 +131,26 @@ export async function loadVehicleModel(def: VehicleDef, opts: LoadOpts): Promise
     const src = mesh.material as THREE.MeshStandardMaterial;
     let m = matClones.get(src.uuid);
     if (!m) {
-      m = src.clone();
-      const wheelPart = onWheel(mesh);
-      const maxCh = Math.max(m.color.r, m.color.g, m.color.b);
-      if (isGlassMat(m)) {
-        m.color.setHex(0x0b131b); m.roughness = 0.08; m.metalness = 0.25; m.envMapIntensity = 1.4;
-      } else if (isLightMat(m)) {
-        m.emissive = m.color.clone(); m.emissiveIntensity = 0.7; m.roughness = 0.3; m.metalness = 0.2;
-      } else if (wheelPart || maxCh < 0.06) {
-        m.roughness = 0.85; m.metalness = 0.05; m.envMapIntensity = 0.5;
+      let kind: 'body' | 'glass' | 'light' | 'tire';
+      if (isGlassMat(src)) {
+        const pm = new THREE.MeshPhysicalMaterial();
+        pm.color.setHex(0x090f14); if (src.map) pm.map = src.map; pm.name = src.name;
+        pm.metalness = 0.0; pm.roughness = 0.05; pm.clearcoat = 1.0; pm.clearcoatRoughness = 0.04; pm.envMapIntensity = 1.6;
+        m = pm; kind = 'glass';
+      } else if (isLightMat(src)) {
+        m = src.clone(); m.emissive = src.color.clone(); m.emissiveIntensity = 0.7; m.roughness = 0.3; m.metalness = 0.2; kind = 'light';
+      } else if (isTireMat(src)) {
+        m = src.clone(); m.roughness = 0.82; m.metalness = 0.05; m.envMapIntensity = 0.5; kind = 'tire';
       } else {
-        m.roughness = 0.46; m.metalness = 0.4; m.envMapIntensity = 1.0;
+        m = makeBody(src); kind = 'body';
       }
       matClones.set(src.uuid, m);
+      matKind.set(src.uuid, kind);
     }
     mesh.material = m;
-    // Track area of body-panel materials (candidate paint), and body meshes.
     if (!onWheel(mesh)) {
       bodyMeshes.push(mesh);
-      const maxCh = Math.max(m.color.r, m.color.g, m.color.b);
-      if (!isGlassMat(m) && !isLightMat(m) && maxCh >= 0.12) {
+      if (matKind.get(src.uuid) === 'body') {
         const area = triAreaSum(mesh.geometry as THREE.BufferGeometry);
         areaByMat.set(src.uuid, (areaByMat.get(src.uuid) ?? 0) + area);
         const prev = bodyMeshByMat.get(src.uuid);
@@ -145,16 +159,13 @@ export async function loadVehicleModel(def: VehicleDef, opts: LoadOpts): Promise
     }
   });
 
-  // Body paint = the largest-area eligible material (+ the mesh that carries it).
+  // Body paint = the largest-area body material (+ the mesh that carries it).
   let bodyMat: THREE.MeshStandardMaterial | null = null;
   let bodyMesh: THREE.Mesh | null = null;
   let bestArea = -1;
   for (const [uuid, area] of areaByMat) if (area > bestArea) {
     bestArea = area; bodyMat = matClones.get(uuid) ?? null; bodyMesh = bodyMeshByMat.get(uuid)?.mesh ?? null;
   }
-  // Force glossy paint on the body material (it may be shared with wheels on
-  // atlas-textured models and have been classified as tyre).
-  if (bodyMat) { bodyMat.roughness = 0.46; bodyMat.metalness = 0.4; bodyMat.envMapIntensity = 1.0; }
   // Two recolour strategies: flat per-material models set the body colour; atlas-
   // textured models repaint just the body swatch so glass/lights/tyres survive.
   const atlasRepaint = bodyMat && bodyMat.map ? buildAtlasRepainter(bodyMat, bodyMesh) : null;
