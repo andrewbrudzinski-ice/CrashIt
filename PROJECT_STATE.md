@@ -41,11 +41,15 @@ Three Crash Mode passes on top of the city intersection:
   **emissiveMap** (only lit windows glow) so windows light up warm against the
   dark brick, storefronts glow, and street lamps brighten with a soft cast-down
   halo. `facadeTex` now returns a matching `{map, emissive}` pair from one RNG.
-- **Still blocked:** ambulance & school-bus CC0 models. The Quaternius pack lives
-  on a Google Drive link that now reports the file inaccessible for 24h+ (not a
-  daily quota) — automated fetch is dead. Options for next session: wait on a
-  different mirror, or recolor the existing bus model (yellow = school bus) and a
-  box truck (white+red = ambulance) to deliver them without the external asset.
+- **School bus + ambulance** (the CC0 pack's Google Drive link is dead — 24h+
+  inaccessible — so built from existing models instead). `HEAVY` specs gained
+  optional `def`/`paint`/`deco`: a spec can load a stock GLB and re-skin it.
+  School bus = the `hauler` city-bus painted yellow with black rub rails + a stop
+  sign; ambulance = the `transit` van painted white with a red belt stripe, a red
+  cross on a white patch, and a roof light bar (red+blue emissive lamps).
+  `decorateHeavy()` bolts the livery on in the body's local frame. The four heavy
+  jackpot targets are now school bus / city bus / ambulance / van (ambulance worth
+  the most). Verified both liveries close-up and in the pile-up.
 
 **Session 19 (cont.) — detailed downtown city intersection for Crash Mode.**
 New `src/components/crash/cityScene.ts` (`buildCity(scene, world)`) replaces the
