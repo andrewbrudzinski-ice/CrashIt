@@ -75,26 +75,31 @@ export function CrashMode() {
       if (disposed) return;
       audio.unlock();
 
-      // ---------- Three scene (daytime downtown) ----------
+      // ---------- Three scene (downtown, day or dusk) ----------
+      // Roll the time of day each time Crash Mode opens: dusk warms the sky, drops
+      // the sun low and orange, and lets the building windows / lamps glow.
+      const dusk = Math.random() < 0.5;
       const scene = new THREE.Scene();
-      scene.background = new THREE.Color('#c4ccd4');
-      scene.fog = new THREE.Fog('#c4ccd4', 120, 320);
+      const skyCol = dusk ? '#e9a46a' : '#c4ccd4';
+      scene.background = new THREE.Color(skyCol);
+      scene.fog = new THREE.Fog(skyCol, dusk ? 100 : 120, dusk ? 300 : 320);
       const camera = new THREE.PerspectiveCamera(50, mount.clientWidth / mount.clientHeight, 0.1, 600);
       const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
       renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
       renderer.setSize(mount.clientWidth, mount.clientHeight);
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.05;
+      renderer.toneMappingExposure = dusk ? 0.92 : 1.05;
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       mount.appendChild(renderer.domElement);
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
       scene.environment = envRT.texture;
+      scene.environmentIntensity = dusk ? 0.3 : 1.0; // dim the studio fill at dusk so emissives read
 
-      scene.add(new THREE.HemisphereLight(0xeaf1fb, 0x9aa0a8, 1.1));
-      const sun = new THREE.DirectionalLight(0xfff6e8, 2.1);
-      sun.position.set(-26, 46, 20);
+      scene.add(new THREE.HemisphereLight(dusk ? 0xffca94 : 0xeaf1fb, dusk ? 0x241f36 : 0x9aa0a8, dusk ? 0.42 : 1.1));
+      const sun = new THREE.DirectionalLight(dusk ? 0xff8a3a : 0xfff6e8, dusk ? 1.5 : 2.1);
+      sun.position.set(dusk ? -64 : -26, dusk ? 14 : 46, 20);
       sun.castShadow = true;
       sun.shadow.mapSize.set(2048, 2048);
       sun.shadow.camera.near = 1; sun.shadow.camera.far = 170;
@@ -107,7 +112,7 @@ export function CrashMode() {
       const eq = new RAPIER.EventQueue(true);
 
       // ---------- City: ground, roads/markings, sidewalks, buildings, dressing ----------
-      const destructibles = buildCity(scene, world);
+      const destructibles = buildCity(scene, world, dusk);
 
       // ---------- Vehicles ----------
       const CAR = { hx: 2.15, hy: 0.6, hz: 0.95 }; // half extents (~4.3 x 1.2 x 1.9)

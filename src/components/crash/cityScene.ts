@@ -42,10 +42,16 @@ function makeDropletTexture(): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c); t.needsUpdate = true; return t;
 }
 
-/** Canvas facade: tiled brick-with-windows, or a modern glass curtain wall. */
-function facadeTex(kind: 'brick' | 'glass', tint: string, seed: number): THREE.CanvasTexture {
+/**
+ * Canvas facade: tiled brick-with-windows, or a modern glass curtain wall.
+ * Returns the colour map plus a matching EMISSIVE map where only the lit windows
+ * glow on black — used as an emissiveMap at dusk so windows light up.
+ */
+function facadeTex(kind: 'brick' | 'glass', tint: string, seed: number): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
   const c = document.createElement('canvas'); c.width = 256; c.height = 256;
   const x = c.getContext('2d')!; const r = rng(seed);
+  const ec = document.createElement('canvas'); ec.width = 256; ec.height = 256;
+  const ex = ec.getContext('2d')!; ex.fillStyle = '#000'; ex.fillRect(0, 0, 256, 256);
   if (kind === 'brick') {
     x.fillStyle = tint; x.fillRect(0, 0, 256, 256);
     x.strokeStyle = 'rgba(0,0,0,0.10)'; x.lineWidth = 1;
@@ -54,8 +60,10 @@ function facadeTex(kind: 'brick' | 'glass', tint: string, seed: number): THREE.C
     for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
       const wx = i * cw + cw * 0.22, wy = j * ch + ch * 0.18, ww = cw * 0.56, wh = ch * 0.6;
       x.fillStyle = '#d9d2c4'; x.fillRect(wx - 3, wy - 3, ww + 6, wh + 6); // light sill/frame
-      x.fillStyle = r() < 0.34 ? '#f3dca0' : '#27303b';                    // lit vs dark glass
+      const lit = r() < 0.45;
+      x.fillStyle = lit ? '#f3dca0' : '#27303b';                           // lit vs dark glass
       x.fillRect(wx, wy, ww, wh);
+      if (lit) { ex.fillStyle = '#ffd98c'; ex.fillRect(wx, wy, ww, wh); }   // warm window glow
       x.strokeStyle = 'rgba(0,0,0,0.3)'; x.lineWidth = 1.5;
       x.beginPath(); x.moveTo(wx + ww / 2, wy); x.lineTo(wx + ww / 2, wy + wh);
       x.moveTo(wx, wy + wh / 2); x.lineTo(wx + ww, wy + wh / 2); x.stroke();
@@ -65,15 +73,19 @@ function facadeTex(kind: 'brick' | 'glass', tint: string, seed: number): THREE.C
     x.fillStyle = g; x.fillRect(0, 0, 256, 256);
     const cols = 6, rows = 10, cw = 256 / cols, ch = 256 / rows;
     for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
-      x.fillStyle = r() < 0.5 ? 'rgba(190,212,228,0.30)' : 'rgba(38,58,72,0.35)';
+      const lit = r() < 0.5;
+      x.fillStyle = lit ? 'rgba(190,212,228,0.30)' : 'rgba(38,58,72,0.35)';
       x.fillRect(i * cw + 1, j * ch + 1, cw - 2, ch - 2);
+      if (lit) { ex.fillStyle = r() < 0.5 ? '#bfe0ff' : '#ffe6b0'; ex.fillRect(i * cw + 1, j * ch + 1, cw - 2, ch - 2); }
     }
     x.strokeStyle = 'rgba(18,28,38,0.5)'; x.lineWidth = 1;
     for (let j = 0; j <= rows; j++) { x.beginPath(); x.moveTo(0, j * ch + 0.5); x.lineTo(256, j * ch + 0.5); x.stroke(); }
   }
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
-  return t;
+  const et = new THREE.CanvasTexture(ec);
+  et.wrapS = et.wrapT = THREE.RepeatWrapping; et.colorSpace = THREE.SRGBColorSpace;
+  return { map: t, emissive: et };
 }
 
 /** Classic striped shop-awning texture (colour alternating with off-white). */
@@ -86,7 +98,7 @@ function awningTex(hex: string): THREE.CanvasTexture {
   return t;
 }
 
-export function buildCity(scene: THREE.Scene, world: RAPIER.World): Destructible[] {
+export function buildCity(scene: THREE.Scene, world: RAPIER.World, dusk = false): Destructible[] {
   const add = (m: THREE.Object3D) => scene.add(m);
 
   // ---------- Ground (asphalt base covering everything) ----------
@@ -164,7 +176,7 @@ export function buildCity(scene: THREE.Scene, world: RAPIER.World): Destructible
   const awningCols = ['#b44a3a', '#2f7d57', '#345b8a', '#c58a2a'];
   const makeBuilding = (bx: number, bz: number, w: number, d: number, h: number, kind: 'brick' | 'glass', tint: string, seed: number, inner: [number, number]) => {
     const g = new THREE.Group();
-    const tex = facadeTex(kind, tint, seed);
+    const { map: tex, emissive: etex } = facadeTex(kind, tint, seed);
     const floors = Math.max(2, Math.round(h / 3.3));
     const walls: { len: number; px: number; pz: number; rot: number }[] = [
       { len: w, px: 0, pz: d / 2, rot: 0 },
@@ -173,9 +185,14 @@ export function buildCity(scene: THREE.Scene, world: RAPIER.World): Destructible
       { len: d, px: -w / 2, pz: 0, rot: -Math.PI / 2 },
     ];
     for (const s of walls) {
-      const tt = tex.clone(); tt.needsUpdate = true;
-      tt.repeat.set(Math.max(1, Math.round(s.len / 12)), Math.max(1, Math.round(floors / 4)));
-      const mat = new THREE.MeshStandardMaterial({ map: tt, roughness: kind === 'glass' ? 0.4 : 0.85, metalness: kind === 'glass' ? 0.35 : 0.05, side: THREE.DoubleSide, envMapIntensity: 0.5 });
+      const rx = Math.max(1, Math.round(s.len / 12)), ry = Math.max(1, Math.round(floors / 4));
+      const tt = tex.clone(); tt.needsUpdate = true; tt.repeat.set(rx, ry);
+      const matOpts: THREE.MeshStandardMaterialParameters = { map: tt, roughness: kind === 'glass' ? 0.4 : 0.85, metalness: kind === 'glass' ? 0.35 : 0.05, side: THREE.DoubleSide, envMapIntensity: 0.5 };
+      if (dusk) {
+        const et = etex.clone(); et.needsUpdate = true; et.repeat.set(rx, ry);
+        matOpts.emissiveMap = et; matOpts.emissive = new THREE.Color(0xffffff); matOpts.emissiveIntensity = 1.8;
+      }
+      const mat = new THREE.MeshStandardMaterial(matOpts);
       const wall = new THREE.Mesh(new THREE.PlaneGeometry(s.len, h), mat);
       wall.position.set(bx + s.px, h / 2, bz + s.pz); wall.rotation.y = s.rot;
       wall.castShadow = true; wall.receiveShadow = true; g.add(wall);
@@ -190,7 +207,9 @@ export function buildCity(scene: THREE.Scene, world: RAPIER.World): Destructible
     }
     // storefront band + awning on the two junction-facing sides (brick blocks only)
     if (kind === 'brick') {
-      const glassMat = new THREE.MeshStandardMaterial({ color: 0x1b2730, roughness: 0.25, metalness: 0.3 });
+      const glassMat = dusk
+        ? new THREE.MeshStandardMaterial({ color: 0x2a2416, emissive: 0xffcf7a, emissiveIntensity: 1.1, roughness: 0.3 })
+        : new THREE.MeshStandardMaterial({ color: 0x1b2730, roughness: 0.25, metalness: 0.3 });
       const faces: { px: number; pz: number; rot: number; len: number }[] = [
         { px: inner[0] * w / 2, pz: 0, rot: inner[0] * Math.PI / 2, len: d },
         { px: 0, pz: inner[1] * d / 2, rot: inner[1] < 0 ? Math.PI : 0, len: w },
@@ -242,8 +261,12 @@ export function buildCity(scene: THREE.Scene, world: RAPIER.World): Destructible
     const g = new THREE.Group();
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 5.4, 6), poleMat); pole.position.y = 2.7; pole.castShadow = true; g.add(pole);
     const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.6, 5), poleMat); arm.rotation.z = Math.PI / 2; arm.position.set(dir * 0.8, 5.3, 0); g.add(arm);
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.22, 0.4), new THREE.MeshStandardMaterial({ color: 0xfff2cc, emissive: 0xffe8a8, emissiveIntensity: 0.5, roughness: 0.4 }));
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.22, 0.4), new THREE.MeshStandardMaterial({ color: 0xfff2cc, emissive: 0xffe8a8, emissiveIntensity: dusk ? 2.2 : 0.5, roughness: 0.4 }));
     head.position.set(dir * 1.5, 5.2, 0); g.add(head);
+    if (dusk) { // warm pool of light cast down onto the sidewalk
+      const glow = new THREE.Mesh(new THREE.ConeGeometry(1.7, 4.8, 12, 1, true), new THREE.MeshBasicMaterial({ color: 0xffe3a0, transparent: true, opacity: 0.09, side: THREE.DoubleSide, depthWrite: false }));
+      glow.position.set(dir * 1.5, 2.9, 0); g.add(glow);
+    }
     g.position.set(px, 0.26, pz); add(g);
   };
   const trafficLight = (px: number, pz: number, rot: number) => {
