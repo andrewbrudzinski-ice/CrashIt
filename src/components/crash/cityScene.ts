@@ -51,6 +51,16 @@ function facadeTex(kind: 'brick' | 'glass', tint: string, seed: number): THREE.C
   return t;
 }
 
+/** Classic striped shop-awning texture (colour alternating with off-white). */
+function awningTex(hex: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas'); c.width = 48; c.height = 16;
+  const x = c.getContext('2d')!; const w = 8;
+  for (let i = 0; i < 48 / w; i++) { x.fillStyle = i % 2 ? hex : '#f3f1ea'; x.fillRect(i * w, 0, w, 16); }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 export function buildCity(scene: THREE.Scene, world: RAPIER.World): void {
   const add = (m: THREE.Object3D) => scene.add(m);
 
@@ -163,7 +173,9 @@ export function buildCity(scene: THREE.Scene, world: RAPIER.World): void {
       for (const f of faces) {
         const store = new THREE.Mesh(new THREE.PlaneGeometry(f.len * 0.92, 3.0), glassMat);
         store.position.set(bx + f.px * 1.001, 1.6, bz + f.pz * 1.001); store.rotation.y = f.rot; g.add(store);
-        const aw = new THREE.Mesh(new THREE.BoxGeometry(f.len * 0.8, 0.18, 1.4), new THREE.MeshStandardMaterial({ color: awningCols[seed % awningCols.length], roughness: 0.8 }));
+        const atex = awningTex(awningCols[seed % awningCols.length]);
+        atex.repeat.set(Math.max(2, Math.round(f.len * 0.8 / 0.7)), 1);
+        const aw = new THREE.Mesh(new THREE.BoxGeometry(f.len * 0.8, 0.18, 1.4), new THREE.MeshStandardMaterial({ map: atex, roughness: 0.8 }));
         // awning juts out over the sidewalk from the storefront
         const outX = f.px !== 0 ? inner[0] * 0.9 : 0, outZ = f.pz !== 0 ? inner[1] * 0.9 : 0;
         aw.position.set(bx + f.px + outX, 3.3, bz + f.pz + outZ); aw.rotation.y = f.rot; aw.castShadow = true; g.add(aw);
@@ -178,7 +190,7 @@ export function buildCity(scene: THREE.Scene, world: RAPIER.World): void {
   makeBuilding(30, 30, 30, 30, 46, 'glass', '#000', 11, [-1, -1]);          // NE glass tower
   makeBuilding(-30, 30, 30, 34, 20, 'brick', brickTints[0], 3, [1, -1]);    // NW
   makeBuilding(30, -30, 34, 30, 24, 'brick', brickTints[1], 7, [-1, 1]);    // SE
-  makeBuilding(-30, -30, 30, 30, 17, 'brick', brickTints[2], 5, [1, 1]);    // SW
+  makeBuilding(-36, -36, 28, 28, 17, 'brick', brickTints[2], 5, [1, 1]);    // SW (set back for the corner park)
   // a couple of mid-block neighbours for depth down the streets
   makeBuilding(30, 64, 30, 26, 30, 'brick', brickTints[3], 13, [-1, -1]);
   makeBuilding(-30, 64, 30, 26, 22, 'glass', '#000', 17, [1, -1]);
@@ -300,4 +312,25 @@ export function buildCity(scene: THREE.Scene, world: RAPIER.World): void {
     lamp(EDGE + 1.5, d3, -1); lamp(-EDGE - 1.5, -d3, 1);
     lamp(d3, EDGE + 1.5, -1); lamp(-d3, -EDGE - 1.5, 1);
   }
+
+  // A small fenced pocket park on one near corner (left of the approach).
+  const park = (cx: number, cz: number, s: number) => {
+    const g = new THREE.Group();
+    const grass = new THREE.Mesh(new THREE.BoxGeometry(s, 0.08, s), new THREE.MeshStandardMaterial({ color: 0x5a8f3f, roughness: 0.95 }));
+    grass.position.y = 0.3; grass.receiveShadow = true; g.add(grass);
+    const path = new THREE.Mesh(new THREE.BoxGeometry(s * 0.26, 0.1, s), new THREE.MeshStandardMaterial({ color: 0xc8c3b4, roughness: 0.9 }));
+    path.position.y = 0.31; g.add(path);
+    const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x3c6b34, roughness: 0.9, flatShading: true });
+    const h = s / 2;
+    for (const [hx, hz, hw, hd] of [[0, h, s, 0.5], [0, -h, s, 0.5], [h, 0, 0.5, s], [-h, 0, 0.5, s]] as number[][]) {
+      const hedge = new THREE.Mesh(new THREE.BoxGeometry(hw, 0.7, hd), hedgeMat);
+      hedge.position.set(hx, 0.65, hz); hedge.castShadow = true; g.add(hedge);
+    }
+    g.position.set(cx, 0.26, cz); add(g);
+    // a couple of trees + a bench inside
+    tree(cx - s * 0.28, cz - s * 0.2, 1.2); tree(cx + s * 0.28, cz + s * 0.22, 1.1);
+    bench(cx + s * 0.25, cz - s * 0.25, Math.PI);
+    ped(cx - s * 0.2, cz + s * 0.25, 777);
+  };
+  park(-15, -15, 8);
 }
