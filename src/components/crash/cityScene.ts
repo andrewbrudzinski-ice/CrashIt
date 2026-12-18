@@ -21,10 +21,26 @@ export interface Destructible {
   mesh: THREE.Object3D;
   kind: 'cone' | 'hydrant' | 'bin';
   sx: number; sy: number; sz: number; srot: { x: number; y: number; z: number; w: number };
+  /** Hydrant water jet: a Points fountain (hidden until the hydrant is knocked)
+   *  plus its per-particle velocity buffer. Animated by CrashMode's loop. */
+  spray?: THREE.Points;
+  sprayVel?: Float32Array;
   sprayed?: boolean;
 }
 
 function rng(seed: number) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+
+/** Soft round droplet sprite for the hydrant water jet (so points aren't squares). */
+function makeDropletTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.4, 'rgba(216,240,255,0.9)');
+  grad.addColorStop(1, 'rgba(176,216,255,0)');
+  g.fillStyle = grad; g.beginPath(); g.arc(32, 32, 30, 0, Math.PI * 2); g.fill();
+  const t = new THREE.CanvasTexture(c); t.needsUpdate = true; return t;
+}
 
 /** Canvas facade: tiled brick-with-windows, or a modern glass curtain wall. */
 function facadeTex(kind: 'brick' | 'glass', tint: string, seed: number): THREE.CanvasTexture {
@@ -70,7 +86,7 @@ function awningTex(hex: string): THREE.CanvasTexture {
   return t;
 }
 
-export function buildCity(scene: THREE.Scene, world: RAPIER.World): void {
+export function buildCity(scene: THREE.Scene, world: RAPIER.World): Destructible[] {
   const add = (m: THREE.Object3D) => scene.add(m);
 
   // ---------- Ground (asphalt base covering everything) ----------
@@ -342,4 +358,89 @@ export function buildCity(scene: THREE.Scene, world: RAPIER.World): void {
     ped(cx - s * 0.2, cz + s * 0.25, 777);
   };
   park(-15, -15, 8);
+
+  // ---------- Destructible street props (dynamic — scattered by the crash) ----------
+  // Light physics bodies at road level in the plow path & junction. They knock and
+  // tumble when the pile hits them; hydrants burst into a water jet when toppled.
+  const destructibles: Destructible[] = [];
+  const dquat = (a: number) => { const h = a / 2; return { x: 0, y: Math.sin(h), z: 0, w: Math.cos(h) }; };
+
+  // Meshes are built CENTERED on their collider origin, so CrashMode can copy the
+  // rigid body's translation+rotation straight onto the group each frame.
+  const coneGeo = () => {
+    const g = new THREE.Group();
+    const orange = new THREE.MeshStandardMaterial({ color: 0xff6a1a, roughness: 0.55 });
+    const wh = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.6 });
+    const body = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.56, 12), orange); body.position.y = 0.02; g.add(body);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.1, 12), wh); band.position.y = -0.02; g.add(band);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.06, 0.44), orange); base.position.y = -0.27; g.add(base);
+    return g;
+  };
+  const hydrantGeo = () => {
+    const g = new THREE.Group(); const m = new THREE.MeshStandardMaterial({ color: 0xcf3a2e, roughness: 0.55 });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 0.72, 10), m); body.position.y = -0.04; g.add(body);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 7), m); cap.position.y = 0.36; g.add(cap);
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.16, 8), m); nozzle.rotation.x = Math.PI / 2; nozzle.position.set(0, 0.1, 0.22); g.add(nozzle);
+    for (const a of [0, Math.PI]) { const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.44, 8), m); arm.rotation.z = Math.PI / 2; arm.position.set(Math.cos(a) * 0.24, 0.02, 0); g.add(arm); }
+    return g;
+  };
+  const binGeo = () => {
+    const g = new THREE.Group();
+    const m = new THREE.MeshStandardMaterial({ color: 0x2c3138, roughness: 0.7, metalness: 0.3 });
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.26, 0.9, 12), m); g.add(b);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.035, 6, 14), m); rim.rotation.x = Math.PI / 2; rim.position.y = 0.45; g.add(rim);
+    const lip = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.08, 12), new THREE.MeshStandardMaterial({ color: 0x3a4149, roughness: 0.6 })); lip.position.y = -0.3; g.add(lip);
+    return g;
+  };
+  const dropTex = makeDropletTexture();
+  const makeSpray = () => {
+    const N = 90;
+    const pos = new Float32Array(N * 3);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const pts = new THREE.Points(geo, new THREE.PointsMaterial({
+      color: 0xd6efff, size: 0.3, map: dropTex, alphaTest: 0.2,
+      transparent: true, opacity: 0.95, depthWrite: false,
+    }));
+    pts.frustumCulled = false; pts.visible = false; add(pts);
+    return { pts, vel: new Float32Array(N * 3) };
+  };
+
+  const spawnProp = (
+    kind: Destructible['kind'], px: number, pz: number, rot: number,
+    half: { x: number; y: number; z: number }, mass: number, factory: () => THREE.Group,
+  ) => {
+    const g = factory();
+    g.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    const sy = half.y + 0.05; // rest on the road surface (y≈0), slight drop to settle
+    const srot = dquat(rot);
+    const body = world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic().setTranslation(px, sy, pz).setRotation(srot)
+        .setLinearDamping(0.3).setAngularDamping(0.6).setCcdEnabled(true),
+    );
+    const vol = 8 * half.x * half.y * half.z;
+    world.createCollider(RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setDensity(mass / vol).setFriction(0.6).setRestitution(0.3), body);
+    g.position.set(px, sy, pz); g.quaternion.set(srot.x, srot.y, srot.z, srot.w); add(g);
+    const d: Destructible = { body, mesh: g, kind, sx: px, sy, sz: pz, srot };
+    if (kind === 'hydrant') { const s = makeSpray(); d.spray = s.pts; d.sprayVel = s.vel; }
+    destructibles.push(d);
+  };
+
+  // The crash lives around x≈-9..0 (player impacts ~x=-8 down the z=0 lane), so the
+  // props sit in that corridor to actually get swept up in the pile-up.
+  // Traffic-cone work zone across the impact approach (the player plows through)
+  const conePts: [number, number, number][] = [
+    [-9, 0, 0], [-7, 2, 0.4], [-6, -3, 0.8], [-8, -1, 0.2], [-4, 1, 0.1],
+    [-5, 4, 0.5], [-2, -2, 0], [-3, 3, 0.3], [-6, 1, 0.6], [-1, 0, 0.2],
+  ];
+  for (const [x, z, r] of conePts) spawnProp('cone', x, z, r, { x: 0.22, y: 0.3, z: 0.22 }, 7, coneGeo);
+  // Trash bins at the edges of the impact zone where the pile scatters sideways
+  for (const [x, z, r] of [[-6, 6, 0.3], [-4, -6, -0.2], [-1, 5, 0.1]] as [number, number, number][])
+    spawnProp('bin', x, z, r, { x: 0.33, y: 0.48, z: 0.33 }, 16, binGeo);
+  // Fire hydrants in the plow path: one struck at full speed just ahead of impact,
+  // one inside the pile — both burst into a water jet the moment they're hit.
+  for (const [x, z] of [[-11, 0], [-5, 2]] as [number, number][])
+    spawnProp('hydrant', x, z, 0, { x: 0.26, y: 0.42, z: 0.26 }, 22, hydrantGeo);
+
+  return destructibles;
 }

@@ -107,7 +107,7 @@ export function CrashMode() {
       const eq = new RAPIER.EventQueue(true);
 
       // ---------- City: ground, roads/markings, sidewalks, buildings, dressing ----------
-      buildCity(scene, world);
+      const destructibles = buildCity(scene, world);
 
       // ---------- Vehicles ----------
       const CAR = { hx: 2.15, hy: 0.6, hz: 0.95 }; // half extents (~4.3 x 1.2 x 1.9)
@@ -233,8 +233,50 @@ export function CrashMode() {
           t.mesh.position.set(tt.x, tt.y, tt.z);
           t.mesh.quaternion.set(tq.x, tq.y, tq.z, tq.w);
         }
+        for (const d of destructibles) {
+          const dt = d.body.translation(), dq = d.body.rotation();
+          d.mesh.position.set(dt.x, dt.y, dt.z);
+          d.mesh.quaternion.set(dq.x, dq.y, dq.z, dq.w);
+        }
       };
       applyToMeshes();
+
+      // Hydrant water jets: start when a hydrant is knocked from its spot (shoved or
+      // toppled), then run a simple gravity fountain from the nozzle each frame.
+      const UP = new THREE.Vector3();
+      // One droplet's launch velocity: a strong upward jet with a little outward spray.
+      const seedJet = (v: Float32Array, i: number) => {
+        const a = Math.random() * Math.PI * 2, s = 0.5 + Math.random() * 1.4;
+        v[i] = Math.cos(a) * s; v[i + 1] = 5.2 + Math.random() * 3.0; v[i + 2] = Math.sin(a) * s;
+      };
+      const stepSprays = (dt: number) => {
+        for (const d of destructibles) {
+          if (d.kind !== 'hydrant' || !d.spray || !d.sprayVel) continue;
+          const tr = d.body.translation(), rot = d.body.rotation();
+          if (!d.sprayed) {
+            const moved = Math.hypot(tr.x - d.sx, tr.z - d.sz) > 0.25;
+            UP.set(0, 1, 0).applyQuaternion(new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w));
+            const toppled = UP.y < 0.7;
+            const lv = d.body.linvel();
+            const struck = (lv.x * lv.x + lv.y * lv.y + lv.z * lv.z) > 6; // a solid hit (|v|>~2.4)
+            if (moved || toppled || struck) {
+              d.sprayed = true; d.spray.visible = true;
+              const pos = d.spray.geometry.attributes.position.array as Float32Array;
+              for (let i = 0; i < d.sprayVel.length; i += 3) { pos[i] = tr.x; pos[i + 1] = tr.y + 0.5; pos[i + 2] = tr.z; seedJet(d.sprayVel, i); }
+            }
+          }
+          if (!d.sprayed) continue;
+          const pos = d.spray.geometry.attributes.position.array as Float32Array;
+          const v = d.sprayVel;
+          const ox = tr.x, oy = tr.y + 0.5, oz = tr.z; // nozzle follows the (toppled) hydrant
+          for (let i = 0; i < v.length; i += 3) {
+            v[i + 1] -= 9.0 * dt;
+            pos[i] += v[i] * dt; pos[i + 1] += v[i + 1] * dt; pos[i + 2] += v[i + 2] * dt;
+            if (pos[i + 1] < 0.05) { pos[i] = ox; pos[i + 1] = oy; pos[i + 2] = oz; seedJet(v, i); } // recycle droplet
+          }
+          d.spray.geometry.attributes.position.needsUpdate = true;
+        }
+      };
 
       // initial camera: behind the player looking down the approach
       camera.position.set(START_X - 11, 6, 9);
@@ -249,6 +291,12 @@ export function CrashMode() {
           t.body.setLinvel({ x: 0, y: 0, z: t.svz }, true); t.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
           t.body.setRotation(t.srot, true);
           t.peak = 0; t.hit = false;
+        });
+        destructibles.forEach((d) => {
+          d.body.setTranslation({ x: d.sx, y: d.sy, z: d.sz }, true);
+          d.body.setLinvel({ x: 0, y: 0, z: 0 }, true); d.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          d.body.setRotation(d.srot, true);
+          if (d.spray) { d.spray.visible = false; d.sprayed = false; }
         });
         pickups.forEach((p) => { p.taken = false; p.mesh.visible = true; });
         playerVeh.setPaint(build.color);
@@ -408,6 +456,7 @@ export function CrashMode() {
           while (acc >= FIXED && steps < 8) { stepPhysics(FIXED); acc -= FIXED; steps++; }
         }
         applyToMeshes();
+        stepSprays(frameDt);
 
         // spin pickups
         for (const p of pickups) if (!p.taken) p.mesh.rotation.y += frameDt * 1.5;
