@@ -15,6 +15,15 @@ import RAPIER from '@dimforge/rapier3d-compat';
 
 const ROAD_HALF = 8; // road corridors span ±8 in x and z (matches traffic lanes)
 
+/** A physics-driven street object the crash can knock over and scatter. */
+export interface Destructible {
+  body: RAPIER.RigidBody;
+  mesh: THREE.Object3D;
+  kind: 'cone' | 'hydrant' | 'bin';
+  sx: number; sy: number; sz: number; srot: { x: number; y: number; z: number; w: number };
+  sprayed?: boolean;
+}
+
 function rng(seed: number) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
 
 /** Canvas facade: tiled brick-with-windows, or a modern glass curtain wall. */

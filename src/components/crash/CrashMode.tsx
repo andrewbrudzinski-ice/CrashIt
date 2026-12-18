@@ -30,8 +30,8 @@ const TRAFFIC_MODELS = ['aria', 'metro', 'vortex', 'interceptor', 'titan', 'tran
 // Heavy jackpot vehicles — full-size, massive, worth a fortune to wreck. Spawned
 // explicitly (not in the car rotation) as the big obstacles the pile smashes into.
 const HEAVY: Record<string, { len: number; hx: number; hy: number; hz: number; mass: number; value: number }> = {
-  hauler: { len: 9, hx: 4.5, hy: 1.35, hz: 1.2, mass: 3400, value: 8000 },
-  transit: { len: 5.4, hx: 2.7, hy: 0.98, hz: 0.98, mass: 2100, value: 2400 },
+  hauler: { len: 4.8, hx: 2.4, hy: 0.95, hz: 0.98, mass: 3800, value: 4000 },
+  transit: { len: 4.3, hx: 2.15, hy: 0.85, hz: 0.9, mass: 2600, value: 1800 },
 };
 const MEDALS = [
   { name: 'GOLD', min: 150000, color: '#ffce3a' },
@@ -132,6 +132,7 @@ export function CrashMode() {
 
       // traffic: dense cross-junction jam
       const traffic: TrafficCar[] = [];
+      const heavyHandles = new Set<number>();
       const trafficDefs = TRAFFIC_MODELS.map((id) => vehicleById(id));
       let seed = 1337;
       const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
@@ -145,12 +146,12 @@ export function CrashMode() {
       }
       // a few parked near the far side for the pile to build into
       for (let k = 0; k < 4; k++) spots.push({ x: 7 + (k % 2) * 2.4, z: -4 + k * 2.6, vz: 0 });
-      // Heavy jackpot targets: buses & a van, lying across the plow path (rot π/2
-      // turns their long axis along z) so the player T-bones the broadside and the
-      // whole pile slams into them. Each is worth a fortune to wreck.
-      spots.push({ x: 11, z: -3, vz: 0, model: 'hauler', rot: Math.PI / 2 });
-      spots.push({ x: 19, z: 3, vz: 0, model: 'hauler', rot: Math.PI / 2 });
-      spots.push({ x: 15, z: -6, vz: 0, model: 'transit', rot: Math.PI / 2 });
+      // Heavy jackpot targets: box trucks & a van parked ALONG the plow path (rot 0,
+      // long axis down the road) so the player rear-ends them and shoves them forward
+      // instead of flipping them broadside up into the camera. Each is worth a fortune.
+      spots.push({ x: 12, z: -1, vz: 0, model: 'hauler', rot: 0 });
+      spots.push({ x: 18, z: 2, vz: 0, model: 'hauler', rot: 0 });
+      spots.push({ x: 15, z: -4, vz: 0, model: 'transit', rot: 0 });
 
       await Promise.all(spots.map(async (s, i) => {
         const heavy = s.model ? HEAVY[s.model] : undefined;
@@ -160,8 +161,10 @@ export function CrashMode() {
         const sy = hy + 0.15;
         const srot = quatY(s.rot ?? 0);
         const d = RAPIER.RigidBodyDesc.dynamic().setTranslation(s.x, sy, s.z).setRotation(srot)
-          .setLinvel(0, 0, s.vz).setLinearDamping(0.2).setAngularDamping(0.5).setCcdEnabled(true);
+          .setLinvel(0, 0, s.vz).setLinearDamping(heavy ? 0.35 : 0.2)
+          .setAngularDamping(heavy ? 1.6 : 0.5).setCcdEnabled(true);
         const rb = world.createRigidBody(d);
+        if (heavy) heavyHandles.add(rb.handle);
         const mass = heavy ? heavy.mass : 1000 + rnd() * 700;
         const vol = 8 * hx * hy * hz;
         world.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setDensity(mass / vol).setFriction(0.7).setRestitution(0.25), rb);
@@ -337,8 +340,13 @@ export function CrashMode() {
             if (d > R) return;
             const f = (1 - d / R);
             const m = rb.mass();
-            rb.applyImpulse({ x: (dx / (d || 1)) * f * m * 5, y: f * m * 4.2, z: (dz / (d || 1)) * f * m * 5 }, true);
-            rb.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * 1.2, y: (Math.random() - 0.5) * m * 1.2, z: (Math.random() - 0.5) * m * 1.2 }, true);
+            // Heavy vehicles get shoved but barely lofted — keeps the big box trucks
+            // grounded and tumbling in place instead of rocketing up into the camera.
+            const heavy = heavyHandles.has(rb.handle);
+            const up = heavy ? 1.3 : 4.2;
+            const spin = heavy ? 0.5 : 1.2;
+            rb.applyImpulse({ x: (dx / (d || 1)) * f * m * 5, y: f * m * up, z: (dz / (d || 1)) * f * m * 5 }, true);
+            rb.applyTorqueImpulse({ x: (Math.random() - 0.5) * m * spin, y: (Math.random() - 0.5) * m * spin, z: (Math.random() - 0.5) * m * spin }, true);
             // Bump damping so the blast settles instead of bouncing forever.
             rb.setLinearDamping(0.7); rb.setAngularDamping(1.1);
           };
