@@ -88,3 +88,14 @@
 .cm-tally-credits > span:last-child { color: #ffce3a !important; }
 .cm-tally-actions { display: flex; gap: 10px; }
 .cm-tally-actions .btn { flex: 1; }
+
+.cm-flash {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0;
+  background: radial-gradient(60% 50% at 50% 55%, rgba(255,240,210,0.95), rgba(255,170,70,0.5) 45%, rgba(255,120,30,0) 75%);
+  mix-blend-mode: screen;
+}
+.cm-steer-only { justify-content: space-between; }
+.cm-aim {
+  flex: 1; text-align: center; color: #cbd4de; font-size: 13px; letter-spacing: 0.16em;
+  text-shadow: 0 2px 8px #000; align-self: center;
+}

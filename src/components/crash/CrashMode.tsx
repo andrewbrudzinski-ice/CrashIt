@@ -44,6 +44,7 @@ export function CrashMode() {
   const build = useGame((s) => s.builds.find((b) => b.id === activeId));
 
   const mountRef = useRef<HTMLDivElement>(null);
+  const flashRef = useRef<HTMLDivElement>(null);
   const [phase, setPhase] = useState<Phase>('loading');
   const [hud, setHud] = useState({ damage: 0, cars: 0, mult: 1, cb: 0, cbReady: false });
   const [tally, setTally] = useState<{ base: number; mult: number; cbBonus: number; total: number; cars: number } | null>(null);
@@ -184,7 +185,8 @@ export function CrashMode() {
         g.add(core); g.position.set(x, 1.6, z); scene.add(g);
         pickups.push({ mesh: g, pos: new THREE.Vector3(x, 1.6, z), kind, taken: false });
       };
-      addPickup(14, -6, 'mult'); addPickup(16, 6, 'cash'); addPickup(22, 0, 'mult'); addPickup(10, 10, 'cash');
+      // In the plow path & where the pile scatters, so they're actually reachable.
+      addPickup(2, 0, 'mult'); addPickup(5, 2.4, 'cash'); addPickup(6, -2.4, 'mult'); addPickup(9, 0, 'cash');
 
       const allVeh: LoadedVehicle[] = [playerVeh];
 
@@ -194,7 +196,12 @@ export function CrashMode() {
         new THREE.MeshBasicMaterial({ color: 0xffa23a, transparent: true, opacity: 0, depthWrite: false }),
       );
       shock.visible = false; scene.add(shock);
-      const flash = new THREE.PointLight(0xffb060, 0, 60); scene.add(flash);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.9, 1.1, 56),
+        new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }),
+      );
+      ring.rotation.x = -Math.PI / 2; ring.position.y = 0.06; ring.visible = false; scene.add(ring);
+      const flash = new THREE.PointLight(0xffb060, 0, 80); scene.add(flash);
 
       // ---------- Run state ----------
       let runPhase: Phase = 'ready';
@@ -208,6 +215,7 @@ export function CrashMode() {
       let shake = 0;
       let settleTimer = 0;
       let shockT = -1;         // >=0 while shock animating
+      let screenFlash = 0;     // 0..1 crashbreaker flash overlay
       let cbBonus = 0;
       let multFromPickups = 1;
       let cashBonus = 0;
@@ -340,7 +348,9 @@ export function CrashMode() {
           hit(player);
           cbBonus += 12000;
           shockT = 0; shock.position.set(pt.x, pt.y + 0.5, pt.z); shock.visible = true;
+          ring.position.set(pt.x, 0.06, pt.z); ring.visible = true;
           flash.position.set(pt.x, pt.y + 2, pt.z); flashT = 0.001;
+          screenFlash = 1;
           timeScale = 0.3; shake = 1.1;
           audio.impact(1.0, { glass: true, metal: true });
         }
@@ -391,14 +401,17 @@ export function CrashMode() {
         // spin pickups
         for (const p of pickups) if (!p.taken) p.mesh.rotation.y += frameDt * 1.5;
 
-        // shock sphere animation
+        // shock sphere + ground ring animation
         if (shockT >= 0) {
           shockT += frameDt;
-          const r = shockT * 60; const o = Math.max(0, 0.6 - shockT * 1.2);
-          shock.scale.setScalar(r); (shock.material as THREE.MeshBasicMaterial).opacity = o;
-          if (o <= 0) { shock.visible = false; shockT = -1; }
+          const o = Math.max(0, 0.55 - shockT * 1.3);
+          shock.scale.setScalar(2 + shockT * 55); (shock.material as THREE.MeshBasicMaterial).opacity = o;
+          const ro = Math.max(0, 0.9 - shockT * 1.1);
+          ring.scale.setScalar(3 + shockT * 90); (ring.material as THREE.MeshBasicMaterial).opacity = ro;
+          if (o <= 0 && ro <= 0) { shock.visible = false; ring.visible = false; shockT = -1; }
         }
-        if (flashT > 0) { flashT += frameDt; flash.intensity = Math.max(0, 50 * (1 - flashT * 3)); if (flash.intensity <= 0) flashT = 0; }
+        if (flashT > 0) { flashT += frameDt; flash.intensity = Math.max(0, 70 * (1 - flashT * 3)); if (flash.intensity <= 0) flashT = 0; }
+        if (screenFlash > 0) { screenFlash = Math.max(0, screenFlash - frameDt * 2.6); if (flashRef.current) flashRef.current.style.opacity = String(screenFlash * 0.75); }
 
         // ---------- camera ----------
         const pt = player.translation();
@@ -462,6 +475,7 @@ export function CrashMode() {
   return (
     <div className="cm-root">
       <div className="cm-stage" ref={mountRef} />
+      <div className="cm-flash" ref={flashRef} />
 
       <div className="cm-top">
         <button className="cm-x" onClick={() => close(false)} aria-label="Exit">✕</button>
@@ -482,6 +496,14 @@ export function CrashMode() {
         <div className="cm-launch">
           <div className="cm-launch-hint">Smash into the junction. Cause maximum carnage.</div>
           <button className="cm-launch-btn" onClick={launch}>LAUNCH ▶</button>
+        </div>
+      )}
+
+      {phase === 'launch' && (
+        <div className="cm-controls cm-steer-only">
+          <button className="cm-after" onPointerDown={() => (inp.current.steer = 1)} onPointerUp={() => (inp.current.steer = 0)} onPointerLeave={() => (inp.current.steer = 0)}>◀</button>
+          <span className="cm-aim">AIM</span>
+          <button className="cm-after" onPointerDown={() => (inp.current.steer = -1)} onPointerUp={() => (inp.current.steer = 0)} onPointerLeave={() => (inp.current.steer = 0)}>▶</button>
         </div>
       )}
 
