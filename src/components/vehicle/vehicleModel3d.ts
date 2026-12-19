@@ -32,6 +32,13 @@ const loader = new GLTFLoader();
 const sceneCache = new Map<string, Promise<THREE.Group>>();
 
 function loadScene(path: string): Promise<THREE.Group> {
+  // Self-contained/offline builds can embed the GLB models as data URLs on a
+  // global map (keyed by filename). No effect on the normal file-served app.
+  const embedded = (globalThis as unknown as { __CRASHIT_MODELS?: Record<string, string> }).__CRASHIT_MODELS;
+  if (embedded) {
+    const name = path.split('/').pop() ?? path;
+    if (embedded[name]) path = embedded[name];
+  }
   let p = sceneCache.get(path);
   if (!p) {
     p = new Promise<THREE.Group>((resolve, reject) => loader.load(path, (g) => resolve(g.scene), undefined, reject));
