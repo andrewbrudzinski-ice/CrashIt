@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { VehicleDef } from '../../game/vehicles/vehicleAssets';
+import { buildProceduralVehicle } from './proceduralVehicle';
+
+/** Procedural modern-car meshes (built from code) vs. the legacy GLB packs. */
+const USE_PROCEDURAL = true;
 
 /**
  * Vehicle asset loader — turns a {@link VehicleDef} GLB into a sim-ready object.
@@ -79,6 +83,11 @@ const isGlassMat = (m: THREE.Material) => /window|glass|windshield|windscreen/i.
 const isLightMat = (m: THREE.Material) => /light|lamp|head|tail|indicator|blink/i.test(m.name);
 
 export async function loadVehicleModel(def: VehicleDef, opts: LoadOpts): Promise<LoadedVehicle> {
+  if (USE_PROCEDURAL) return buildProceduralVehicle(def, opts);
+  return loadVehicleModelGLB(def, opts);
+}
+
+async function loadVehicleModelGLB(def: VehicleDef, opts: LoadOpts): Promise<LoadedVehicle> {
   const base = await loadScene(def.modelPath);
   const inner = base.clone(true);
 
